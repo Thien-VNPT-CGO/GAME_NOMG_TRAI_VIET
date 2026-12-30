@@ -10,7 +10,7 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   body { font-variant-numeric: tabular-nums; }
-  canvas { display: block; margin: 0 auto; }
+  canvas { display: block; margin: 0 auto; touch-action: none; }
 </style>
 </head>
 <body>
@@ -30,7 +30,7 @@ const W = 1280, H = 720;        // logical size; a pixel look lowers it and sets
 const PIXEL = false;            // pixel looks: whole-number scale, no smoothing
 const FONT = '"Segoe UI", Tahoma, sans-serif';      // the brief's look picks the type
 const TITLE = 'Ghe Lúa Miền Tây';
-const CONTROLS = ['Mũi tên / WASD: đi và chèo ghe', 'Space / E: gieo, tát nước, gặt, nói chuyện, mua bán', 'P: tạm dừng    M: tắt tiếng']; // shown on the title screen
+const CONTROLS = ['Chạm hoặc kéo chuột để gieo, tưới, gặt', 'Bấm vào ghe để giao hàng, bán ở chợ nổi', 'Bàn phím: mũi tên + Space · P: tạm dừng · M: tắt tiếng']; // shown on the title screen
 const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
 const CHEAP = params.get('render') === 'cheap'; // a headless shot or check: 3D draws cheap; players never see it
 let seed;
@@ -94,565 +94,482 @@ function tone(freq, dur, type = 'square', vol = 0.3) {
   o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
 }
 
-// ---- World -------------------------------------------------------------------------------
-const VW = 427, VH = 240, WW = 1500, WH = 480, K = W / VW; // pixel world, 3x on the 1280x720 canvas
-const buf = document.createElement('canvas'); buf.width = VW; buf.height = VH;
-const g = buf.getContext('2d');
-const smooth = v => { v = Math.max(0, Math.min(1, v)); return v * v * (3 - 2 * v); };
-const riverY = x => {
-  const bend = x < 460 ? 330 : 330 + Math.sin((x - 460) / 150) * 55 * smooth((x - 460) / 150);
-  const k = smooth((x - 1020) / 140);
-  return bend * (1 - k) + 318 * k;
+// ---- Content -----------------------------------------------------------------------------
+const INK = '#4a2e1c';
+const ITEMS = {
+  lua: { name: 'Lúa', base: 5 }, bap: { name: 'Bắp', base: 10 }, khoai: { name: 'Khoai lang', base: 17 },
+  dua: { name: 'Dưa hấu', base: 30 }, trung: { name: 'Trứng vịt', base: 14 }, banh: { name: 'Bánh tét', base: 55 },
 };
-const riverH = x => 40 + 78 * smooth((x - 1070) / 130);
-const DOCK = { x: 320, y: 284 }, MOOR = { x: 320, y: 312 }, DOOR = { x: 82, y: 192 };
-const PLOTS = [];
-for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) PLOTS.push({ x: 168 + c * 32, y: 190 + r * 34 });
-const SELLERS = [
-  { name: 'Ghe Chú Tư', x: 1205, y: 272, kind: 'buy', shirt: '#3f6fb0', hull: '#7a4a2a', want: 5, bias: -1 },
-  { name: 'Ghe Dì Năm', x: 1300, y: 372, kind: 'buy', shirt: '#b0487a', hull: '#8a3f2a', want: 7, bias: 0 },
-  { name: 'Ghe Bác Sáu', x: 1430, y: 292, kind: 'buy', shirt: '#4f8a4a', hull: '#5f4630', want: 4, bias: 3 },
-  { name: 'Ghe Tạp Hóa Tết', x: 1345, y: 250, kind: 'shop', shirt: '#c0392b', hull: '#9a5a22', want: 0, bias: 0 },
-];
+const CROPS = { lua: { cost: 2, lv: 1 }, bap: { cost: 4, lv: 2 }, khoai: { cost: 7, lv: 3 }, dua: { cost: 12, lv: 4 } };
+const LV = { duck: 2, banh: 3 };
 const TET = [
-  { id: 'mut', name: 'Mứt dừa', cost: 60 }, { id: 'banh', name: 'Bánh tét', cost: 80 },
-  { id: 'mai', name: 'Chậu mai vàng', cost: 120 }, { id: 'ao', name: 'Áo mới cho má', cost: 140 },
+  { id: 'mut', name: 'Mứt dừa', cost: 150 }, { id: 'tet', name: 'Đòn bánh biếu', cost: 250 },
+  { id: 'mai', name: 'Chậu mai vàng', cost: 400 }, { id: 'ao', name: 'Áo mới cho má', cost: 500 },
 ];
-const SAVE = 'ghe-lua-mien-tay-save';
+const BUYERS = [{ name: 'Chú Tư', x: 230, shirt: '#3f7fd0' }, { name: 'Dì Năm', x: 540, shirt: '#d0558f' }, { name: 'Bác Sáu', x: 850, shirt: '#4f9a46' }];
+const MARKET = { x: 1140, y: 628 }, BARN = { x: 340, y: 205 }, PEN = { x: 965, y: 262 }, KITCHEN = { x: 1120, y: 410 };
+const TW = 66, TH = 35, OX = 560, OY = 262; // half tile width and height
+const PLOTS = [];
+for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) PLOTS.push({ x: OX + (c - r) * TW, y: OY + (c + r) * TH, early: r < 2 && c < 3 });
+const SAVE = 'ghe-lua-mien-tay-v2';
 const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
-function R(c, x, y, w, h, col) { c.fillStyle = col; c.fillRect(Math.round(x), Math.round(y), w, h); }
-function oval(c, cx, cy, rx, ry, col) { for (let y = -ry; y <= ry; y++) { const w = Math.round(rx * Math.sqrt(1 - (y * y) / (ry * ry + 0.5))); R(c, cx - w, cy + y, w * 2 + 1, 1, col); } }
 
-// ---- Art: every figure drawn pixel by pixel ----------------------------------------------
-function person(c, x, y, shirt, o = {}) { // x,y = feet
-  x = Math.round(x); y = Math.round(y);
-  const s = o.walk ? (Math.floor(o.walk * 8) % 2) : 0;
-  if (!o.sit) { oval(c, x, y, 6, 2, 'rgba(20,30,40,.25)'); R(c, x - 4, y - 5, 3, 5 - s, '#2b2b3a'); R(c, x + 1, y - 5, 3, 4 + s, '#2b2b3a'); }
-  R(c, x - 5, y - 13, 10, 9, shirt); R(c, x - 5, y - 6, 10, 2, 'rgba(20,20,60,.25)');
-  R(c, x - 7, y - 12, 2, 6, shirt); R(c, x + 5, y - 12, 2, 6, shirt); R(c, x - 7, y - 6, 2, 2, '#d99a6c'); R(c, x + 5, y - 6, 2, 2, '#d99a6c');
-  if (o.scarf) { R(c, x - 4, y - 13, 8, 1, '#d9d4cc'); for (let i = 0; i < 6; i++) R(c, x + 1 + (i > 2 ? 1 : 0), y - 12 + i, 2, 1, i % 2 ? '#eeeae2' : '#3a3a44'); }
-  R(c, x - 4, y - 19, 8, 6, '#e8ab7c'); R(c, x - 2, y - 17, 1, 2, '#3a241c'); R(c, x + 2, y - 17, 1, 2, '#3a241c'); R(c, x - 4, y - 19, 1, 4, '#2a1a14'); R(c, x + 3, y - 19, 1, 4, '#2a1a14');
-  // nón lá: a cone
-  for (let i = 0; i < 6; i++) R(c, x - 2 - i * 1.6, y - 25 + i, 5 + i * 3, 1, i === 5 ? '#b08a4a' : i % 2 ? '#e9cf8e' : '#f6e2a8');
+// ---- Drawing helpers: rounded cartoon shapes with a brown outline ------------------------
+function path(c, pts, fill, line = 3) {
+  c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); c.closePath();
+  c.fillStyle = fill; c.fill(); if (line) { c.strokeStyle = INK; c.lineWidth = line; c.lineJoin = 'round'; c.stroke(); }
 }
-function item(c, id, x, y) { // 14x14 icon centred on x,y
-  x = Math.round(x); y = Math.round(y);
-  if (id === 'rice') { for (let i = -2; i <= 2; i++) { R(c, x + i * 2, y - 6 + Math.abs(i), 2, 5, '#f4cf4d'); R(c, x + i, y - 1, 1, 7, '#c79a2e'); } R(c, x - 3, y + 1, 7, 2, '#b5452f'); }
-  else if (id === 'seed') { R(c, x - 5, y - 3, 10, 9, '#c9a46a'); R(c, x - 3, y - 5, 6, 2, '#a07c48'); R(c, x - 2, y, 2, 2, '#f4cf4d'); R(c, x + 1, y + 2, 2, 2, '#f4cf4d'); }
-  else if (id === 'mut') { R(c, x - 6, y - 1, 12, 7, '#c0392b'); R(c, x - 5, y - 4, 10, 3, '#fff6e8'); R(c, x - 3, y - 6, 3, 2, '#f7a8c0'); R(c, x + 1, y - 6, 3, 2, '#bfe39a'); R(c, x - 6, y + 2, 12, 1, '#ffd45a'); }
-  else if (id === 'banh') { R(c, x - 7, y - 4, 14, 8, '#3f7a3a'); R(c, x - 7, y - 4, 14, 2, '#5c9c4a'); for (const i of [-4, 0, 4]) R(c, x + i, y - 4, 1, 8, '#e9dfb0'); }
-  else if (id === 'mai') { R(c, x - 4, y + 2, 8, 5, '#8c4a32'); R(c, x, y - 4, 1, 6, '#5a3a22'); for (const [a, b] of [[-5, -5], [-1, -8], [3, -5], [-3, -1], [4, -1]]) { R(c, x + a, y + b, 3, 3, '#ffd21f'); R(c, x + a + 1, y + b + 1, 1, 1, '#e07b00'); } }
-  else if (id === 'ao') { R(c, x - 4, y - 5, 8, 12, '#d94e8a'); R(c, x - 7, y - 5, 3, 6, '#d94e8a'); R(c, x + 4, y - 5, 3, 6, '#d94e8a'); R(c, x - 1, y - 5, 2, 3, '#ffe0ec'); R(c, x, y - 1, 1, 6, '#ffd45a'); }
+function box(c, x, y, w, h, r, fill, line = 3) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+  c.fillStyle = fill; c.fill(); if (line) { c.strokeStyle = INK; c.lineWidth = line; c.stroke(); }
 }
-function hull(c, x, y, col, len) { // boat seen from above, pointed both ends
-  const half = len / 2;
-  for (let i = -half; i <= half; i++) {
-    const t = Math.abs(i / half), w = Math.round(9 * Math.sqrt(Math.max(0, 1 - t * t * t)));
-    R(c, x + i, y - w + 4, 1, w * 2, 'rgba(15,30,45,.28)');
-    R(c, x + i, y - w, 1, w * 2 + 1, col); R(c, x + i, y - w, 1, 2, '#c08a52'); R(c, x + i, y + w - 1, 1, 2, '#3f2616');
-    if (w > 4) R(c, x + i, y - w + 3, 1, w * 2 - 5, i % 7 === 0 ? '#5a3720' : '#8f5c34');
+function ell(c, x, y, rx, ry, fill, line = 3, rot = 0) {
+  c.beginPath(); c.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); if (line) { c.strokeStyle = INK; c.lineWidth = line; c.stroke(); }
+}
+function stroke(c, pts, col, w) { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); c.strokeStyle = col; c.lineWidth = w; c.lineCap = 'round'; c.stroke(); }
+const shade = (c, x, y, rx, ry) => ell(c, x, y, rx, ry, 'rgba(30,60,20,.22)', 0);
+
+// ---- Art: every figure drawn -------------------------------------------------------------
+function item(c, id, x, y, k = 1) { // about 40x40 at k = 1
+  c.save(); c.translate(x, y); c.scale(k, k);
+  if (id === 'lua') { for (const a of [-0.5, -0.17, 0.17, 0.5]) { stroke(c, [[0, 14], [Math.sin(a) * 22, -10]], '#c89522', 3); ell(c, Math.sin(a) * 24, -12, 5, 9, '#ffd23f', 2, a); } box(c, -9, 4, 18, 7, 3, '#d9452f', 2); }
+  else if (id === 'bap') { ell(c, 0, 0, 10, 18, '#ffd83a', 2.5); for (let j = -2; j <= 2; j++) for (let i = -1; i <= 1; i++) ell(c, i * 6, j * 6, 2.3, 2.3, '#f4b400', 0); ell(c, -9, 8, 5, 15, '#69b53f', 2.5, 0.45); ell(c, 9, 8, 5, 15, '#7fca4c', 2.5, -0.45); }
+  else if (id === 'khoai') { ell(c, -3, 3, 18, 11, '#b8527a', 2.5, -0.45); ell(c, 8, -5, 10, 7, '#cf6a8f', 2.5, 0.5); stroke(c, [[-12, 6], [-6, 4]], '#7e2f50', 2); stroke(c, [[2, 8], [8, 3]], '#7e2f50', 2); }
+  else if (id === 'dua') { ell(c, 0, 1, 18, 16, '#3f9a3a', 2.5); for (const i of [-10, 0, 10]) stroke(c, [[i * 0.6, -13], [i, 1], [i * 0.6, 15]], '#1f6a28', 3); stroke(c, [[0, -15], [4, -21]], '#6b4a2a', 3); ell(c, -8, -7, 4, 3, 'rgba(255,255,255,.55)', 0); }
+  else if (id === 'trung') { ell(c, -7, 3, 9, 12, '#e8f2e4', 2.5, -0.2); ell(c, 8, 4, 9, 12, '#cfe6dc', 2.5, 0.25); ell(c, -10, -2, 2.5, 3.5, '#fff', 0); }
+  else if (id === 'banh') { box(c, -18, -10, 36, 22, 9, '#4d8f3c', 2.5); for (const i of [-9, 0, 9]) stroke(c, [[i, -10], [i, 12]], '#f1e2a6', 3); ell(c, 14, 1, 4, 8, '#8fbf5a', 2); }
+  else if (id === 'mut') { box(c, -16, -4, 32, 18, 6, '#d6372c', 2.5); box(c, -13, -12, 26, 10, 4, '#fff3e0', 2); ell(c, -6, -13, 6, 4, '#ff9ec0', 2); ell(c, 6, -13, 6, 4, '#c9ee8c', 2); stroke(c, [[-14, 6], [14, 6]], '#ffd23f', 3); }
+  else if (id === 'tet') { item(c, 'banh', -3, -5, 0.85); item(c, 'banh', 4, 7, 0.85); stroke(c, [[0, -14], [0, 17]], '#d6372c', 4); }
+  else if (id === 'mai') { path(c, [[-11, 6], [11, 6], [8, 19], [-8, 19]], '#c0603a', 2.5); stroke(c, [[0, 7], [-2, -6], [6, -12]], '#6b4a2a', 3); stroke(c, [[-1, -2], [-11, -9]], '#6b4a2a', 3); for (const [a, b] of [[-12, -11], [7, -14], [-2, -10], [11, -2], [-7, 1]]) { for (let i = 0; i < 5; i++) ell(c, a + Math.cos(i * 1.26) * 4, b + Math.sin(i * 1.26) * 4, 3, 3, '#ffd61f', 0); ell(c, a, b, 2, 2, '#e8720c', 0); } }
+  else if (id === 'ao') { path(c, [[-9, -16], [-19, -6], [-13, 0], [-10, -3], [-12, 18], [12, 18], [10, -3], [13, 0], [19, -6], [9, -16], [0, -10]], '#e0559a', 2.5); stroke(c, [[0, -9], [0, 16]], '#ffe0ee', 3); for (const j of [-4, 4, 12]) ell(c, 0, j, 2.2, 2.2, '#ffd23f', 0); }
+  else if (id === 'xu') { ell(c, 0, 0, 15, 15, '#ffc928', 2.5); ell(c, 0, 0, 9, 9, '#ffe277', 2); box(c, -3.5, -3.5, 7, 7, 1, '#e0a010', 0); }
+  else if (id === 'nuoc') { path(c, [[0, -18], [11, 2], [8, 12], [0, 16], [-8, 12], [-11, 2]], '#56c2f0', 2.5); ell(c, -4, 4, 3, 5, '#d8f4ff', 0); }
+  else if (id === 'liem') { c.beginPath(); c.arc(0, -3, 15, Math.PI * 0.95, Math.PI * 2.15); c.lineWidth = 9; c.strokeStyle = INK; c.stroke(); c.lineWidth = 5; c.strokeStyle = '#dfe8ee'; c.stroke(); stroke(c, [[11, 6], [15, 19]], '#8a5a30', 8); }
+  else if (id === 'khoa') { c.lineWidth = 6; c.strokeStyle = INK; c.beginPath(); c.arc(0, -5, 8, Math.PI, 0); c.stroke(); box(c, -13, -5, 26, 21, 4, '#f4c23a', 2.5); ell(c, 0, 5, 3, 4, INK, 0); }
+  c.restore();
+}
+function person(c, x, y, shirt) { // x,y = waist
+  box(c, x - 16, y - 24, 32, 30, 12, shirt);
+  ell(c, x, y - 38, 16, 15, '#f4bd8c'); ell(c, x - 6, y - 37, 2.4, 3, INK, 0); ell(c, x + 6, y - 37, 2.4, 3, INK, 0);
+  c.beginPath(); c.arc(x, y - 32, 5, 0.2, Math.PI - 0.2); c.strokeStyle = INK; c.lineWidth = 2; c.stroke();
+  path(c, [[x - 30, y - 45], [x, y - 70], [x + 30, y - 45], [x, y - 49]], '#ffe6a3'); stroke(c, [[x - 14, y - 53], [x + 14, y - 53]], '#d9ad55', 2);
+  stroke(c, [[x - 9, y - 23], [x, y - 14], [x + 9, y - 23]], '#f2f2f2', 6); stroke(c, [[x, y - 15], [x + 5, y - 2]], '#555566', 5);
+}
+function hull(c, x, y, col, w) {
+  shade(c, x, y + 26, w * 0.55, 12);
+  c.beginPath(); c.moveTo(x - w / 2 - 14, y - 14); c.quadraticCurveTo(x - w / 2 + 12, y + 34, x, y + 30); c.quadraticCurveTo(x + w / 2 - 12, y + 34, x + w / 2 + 14, y - 14); c.quadraticCurveTo(x, y + 6, x - w / 2 - 14, y - 14); c.closePath();
+  c.fillStyle = col; c.fill(); c.strokeStyle = INK; c.lineWidth = 3.5; c.stroke();
+  stroke(c, [[x - w / 2 + 6, y + 8], [x, y + 16], [x + w / 2 - 6, y + 8]], 'rgba(255,230,180,.55)', 4);
+}
+function orderBoat(c, b, x, y, wants) { // the buyer's pole shows what they want
+  stroke(c, [[x + 52, y + 4], [x + 52, y - 108]], INK, 9); stroke(c, [[x + 52, y + 4], [x + 52, y - 108]], '#e6c374', 5);
+  (wants || []).forEach((id, i) => { stroke(c, [[x + 52, y - 98 + i * 40], [x + 70, y - 94 + i * 40]], INK, 3); item(c, id, x + 76, y - 76 + i * 40, 0.8); });
+  person(c, x - 6, y + 2, b.shirt); hull(c, x, y, '#a9662f', 130);
+}
+function marketBoat(c, x, y) {
+  stroke(c, [[x + 72, y], [x + 72, y - 130]], INK, 9); stroke(c, [[x + 72, y], [x + 72, y - 130]], '#e6c374', 5);
+  ['dua', 'bap', 'khoai'].forEach((id, i) => item(c, id, x + 92, y - 112 + i * 36, 0.75));
+  box(c, x - 66, y - 62, 68, 58, 6, '#3f8f74'); path(c, [[x - 76, y - 60], [x - 32, y - 90], [x + 12, y - 60]], '#8fd0ae');
+  person(c, x + 30, y, '#d6372c'); hull(c, x, y, '#c4752c', 165); item(c, 'dua', x - 40, y - 2, 0.8); item(c, 'bap', x - 8, y, 0.8);
+}
+function duck(c, x, y, t, i) {
+  const b = Math.sin(t * 3 + i * 2) * 2; shade(c, x, y + 13, 18, 5);
+  ell(c, x, y + b, 19, 13, '#fffaf0'); ell(c, x - 3, y + 1 + b, 9, 7, '#e8ddc8', 2); ell(c, x + 14, y - 13 + b, 9, 9, '#fffaf0'); path(c, [[x + 21, y - 14 + b], [x + 32, y - 10 + b], [x + 21, y - 8 + b]], '#ff9a1f', 2); ell(c, x + 16, y - 15 + b, 2, 2, INK, 0);
+}
+function crop(c, id, x, y, f, t) { // f: 0..1 grown
+  for (const [dx, dy, i] of [[0, -18, 0], [-30, -2, 1], [30, -2, 2], [0, 14, 3]]) {
+    const px = x + dx, py = y + dy, sw = Math.sin(t * 2.2 + i) * 2 * f, h = 10 + f * 26;
+    if (f < 0.3) { ell(c, px - 5, py - 4, 6, 3.5, '#8ee05a', 2, -0.6); ell(c, px + 5, py - 4, 6, 3.5, '#8ee05a', 2, 0.6); continue; }
+    if (id === 'dua') { ell(c, px - 8, py - 3, 10, 6, '#5cb84a', 2); ell(c, px + 8, py - 6, 9, 5, '#76cc55', 2); if (f >= 1) item(c, 'dua', px, py - 9, 0.62); continue; }
+    if (id === 'khoai') { for (const a of [-9, 0, 9]) ell(c, px + a, py - 8 - (a ? 0 : 7), 8 * f, 7 * f, '#4fae4a', 2); if (f >= 1) item(c, 'khoai', px, py - 3, 0.55); continue; }
+    const col = f >= 1 && id === 'lua' ? '#e0aa28' : '#4fae3c';
+    for (const a of [-7, 0, 7]) stroke(c, [[px + a * 0.4, py], [px + a + sw, py - h + Math.abs(a)]], col, 3.5);
+    if (f >= 1) item(c, id, px + sw, py - h - 2, id === 'lua' ? 0.55 : 0.6);
   }
 }
-function beo(c, x, y, goods) { // cây bẹo: the pole that shows what a boat trades
-  R(c, x, y - 36, 2, 38, '#d8b36a'); R(c, x, y - 36, 1, 38, '#f0d596');
-  goods.forEach((id, i) => { R(c, x + 2, y - 33 + i * 13, 6, 1, '#6b4a2a'); item(c, id, x + 9, y - 27 + i * 13); });
-}
-function sellerBoat(c, s, x, y, t) {
-  const bob = Math.round(Math.sin(t * 2 + s.x) * 1);
-  hull(c, x, y + bob, s.hull, 58);
-  R(c, x - 22, y - 8 + bob, 14, 13, '#3d6b58'); R(c, x - 23, y - 10 + bob, 16, 3, '#72a58a'); for (let i = 0; i < 3; i++) R(c, x - 21 + i * 4, y - 7 + bob, 1, 11, '#5f8f78');
-  person(c, x + 1, y + 5 + bob, s.shirt, { sit: true, scarf: true });
-  if (s.kind === 'buy') { item(c, 'rice', x + 15, y + bob); beo(c, x + 24, y - 1 + bob, ['rice']); }
-  else { item(c, 'banh', x + 12, y + 2 + bob); item(c, 'mut', x + 22, y - 1 + bob); beo(c, x + 27, y - 1 + bob, ['mai', 'seed']); }
-}
-function myBoat(c, x, y, dir, cargo, rider, t) {
-  hull(c, x, y, '#6b4126', 48);
-  const n = Math.min(12, Math.ceil(cargo / 2));
-  for (let i = 0; i < n; i++) item(c, 'rice', x - dir * 14 + (i % 3) * 5 - 5, y + 2 - Math.floor(i / 3) * 3);
-  if (rider) {
-    const sw = Math.sin(t * 6) * 4;
-    person(c, x + dir * 8, y + 4, '#2f4858', { sit: true, scarf: true });
-    for (let i = 0; i < 14; i++) R(c, x + dir * (13 - i * 0.2) + dir * (sw * i / 14), y - 8 + i, 2, 1, '#d8b36a');
-    R(c, x + dir * 10 + dir * sw, y + 6, 4, 4, '#c79a58');
-  }
-}
-function weed(c, x, y, t) {
-  x = Math.round(x); y = Math.round(y + Math.sin(t * 2 + x * 0.1));
-  oval(c, x, y + 2, 9, 4, 'rgba(15,40,50,.3)');
-  for (const [a, b] of [[-6, 0], [5, 1], [0, -3], [-1, 3]]) { oval(c, x + a, y + b, 4, 2, '#4f9a44'); R(c, x + a - 2, y + b - 1, 3, 1, '#8fcf66'); }
-  R(c, x, y - 8, 1, 6, '#3f7a3a'); R(c, x - 2, y - 10, 5, 3, '#b79be8'); R(c, x, y - 11, 1, 2, '#e8dcff'); R(c, x, y - 9, 1, 1, '#ffd45a');
-}
-function plotArt(c, p, pl, t) {
-  if (!pl.open) {
-    R(c, p.x - 14, p.y - 15, 28, 30, 'rgba(60,90,40,.45)');
-    for (let i = 0; i < 6; i++) R(c, p.x - 11 + hash(i, p.x) * 22, p.y - 10 + hash(p.y, i) * 20, 2, 4, '#4f8a3c');
-    R(c, p.x - 1, p.y - 4, 2, 10, '#6b4a2a'); R(c, p.x - 7, p.y - 9, 14, 8, '#d8b36a'); R(c, p.x - 1, p.y - 7, 2, 4, '#6b4a2a'); R(c, p.x - 3, p.y - 6, 6, 2, '#6b4a2a'); return;
-  }
-  R(c, p.x - 15, p.y - 16, 30, 32, '#8a6a3e'); R(c, p.x - 13, p.y - 14, 26, 28, pl.wet ? '#4c3a2a' : '#a87c4c');
-  for (let j = 0; j < 4; j++) R(c, p.x - 12, p.y - 10 + j * 7, 24, 1, pl.wet ? '#6f8f99' : '#8f6638');
-  if (pl.g < 0) return;
-  const ripe = pl.g >= tune.grow_days, f = ripe ? 1 : (pl.g + 0.4) / (tune.grow_days + 0.4);
-  for (let j = 0; j < 3; j++) for (let i = 0; i < 4; i++) {
-    const x = p.x - 10 + i * 6 + (j % 2) * 2, y = p.y - 5 + j * 8, h = Math.round(3 + f * 10), sw = Math.round(Math.sin(t * 2 + i + j) * f);
-    R(c, x, y - h + 3, 1, h, ripe ? '#c79a2e' : '#4f9a3c'); R(c, x - 2 + sw, y - h + 5, 2, 1, ripe ? '#e6bc45' : '#7cc254'); R(c, x + 1 + sw, y - h + 4, 2, 1, ripe ? '#e6bc45' : '#7cc254');
-    if (ripe) { R(c, x + sw - 1, y - h, 3, 4, '#f7d65a'); R(c, x + sw + 1, y - h + 2, 2, 3, '#e0ac30'); }
-  }
+function tile(c, p, fill, edge) {
+  path(c, [[p.x, p.y - TH + 3], [p.x + TW - 5, p.y], [p.x, p.y + TH - 3], [p.x - TW + 5, p.y]], fill, 0);
+  c.strokeStyle = edge; c.lineWidth = 4; c.stroke();
 }
 function palm(c, x, y, s) {
-  oval(c, x + 3, y, 9, 3, 'rgba(20,40,20,.25)');
-  for (let i = 0; i < s; i++) R(c, x + Math.sin(i / s * 1.6) * 6, y - i, 3, 1, i % 4 ? '#8a6a45' : '#6b4f30');
-  const tx = x + 7, ty = y - s;
-  for (const [dx, dy] of [[-1, 0.2], [1, 0.1], [-0.7, -0.7], [0.7, -0.6], [-0.4, 0.7], [0.5, 0.7]]) for (let i = 0; i < 17; i++) {
-    const px = tx + dx * i, py = ty + dy * i + i * i / 30; R(c, px, py, 3, 2, i % 3 ? '#3f8f45' : '#66b552'); R(c, px, py + 2, 1, 2, '#2f6f3a');
-  }
-  R(c, tx - 2, ty, 4, 4, '#7a5a2a'); R(c, tx + 2, ty + 1, 4, 4, '#9a7a3a');
+  shade(c, x, y, 28 * s, 9 * s); stroke(c, [[x, y], [x + 8 * s, y - 45 * s], [x + 22 * s, y - 85 * s]], INK, 13 * s); stroke(c, [[x, y], [x + 8 * s, y - 45 * s], [x + 22 * s, y - 85 * s]], '#a97a48', 8 * s);
+  for (const [a, l] of [[-2.9, 46], [-2.2, 40], [-1.2, 36], [-0.4, 46], [0.35, 40], [2.7, 38]]) ell(c, x + 22 * s + Math.cos(a) * l * s * 0.8, y - 85 * s + Math.sin(a) * l * s * 0.6, l * s * 0.8, 9 * s, '#3fa34a', 2.5, a);
+  ell(c, x + 18 * s, y - 80 * s, 8 * s, 8 * s, '#8a6a2a', 2); ell(c, x + 30 * s, y - 80 * s, 8 * s, 8 * s, '#a58538', 2);
 }
-function house(c) {
-  oval(c, 82, 184, 52, 7, 'rgba(20,30,20,.25)');
-  for (const x of [40, 62, 100, 120]) R(c, x, 170, 4, 16, '#5a3a22');
-  R(c, 36, 134, 92, 40, '#b07a46'); for (let x = 40; x < 128; x += 7) R(c, x, 134, 1, 40, '#8f5f34');
-  for (let i = 0; i < 26; i++) R(c, 56 - i * 1.2, 110 + i, 52 + i * 2.4, 1, i % 5 === 0 ? '#5d7a3a' : i % 2 ? '#8a9a48' : '#a5ad58'); // mái lá
-  R(c, 72, 148, 20, 26, '#4a2c1c'); R(c, 88, 161, 2, 2, '#ffd45a'); R(c, 44, 146, 18, 14, '#3d5f6e'); R(c, 52, 146, 2, 14, '#d8b36a'); R(c, 102, 146, 18, 14, '#3d5f6e'); R(c, 110, 146, 2, 14, '#d8b36a');
-  R(c, 70, 143, 24, 4, '#c0392b'); R(c, 66, 174, 32, 5, '#8f5f34'); R(c, 68, 179, 28, 4, '#7a4f2a');
-  for (const x of [30, 132]) { oval(c, x, 180, 7, 5, '#8c5a3a'); oval(c, x, 177, 6, 3, '#4a6f8a'); }
+function house(c, x, y) {
+  shade(c, x, y + 8, 105, 20); for (const dx of [-72, -26, 26, 68]) box(c, x + dx - 5, y - 24, 10, 30, 3, '#7a4f2c', 2);
+  box(c, x - 82, y - 98, 164, 80, 8, '#f0b46a'); path(c, [[x - 104, y - 92], [x - 58, y - 160], [x + 58, y - 160], [x + 104, y - 92]], '#8fae45');
+  for (const dy of [-142, -124, -108]) stroke(c, [[x - 70, y + dy], [x + 70, y + dy]], '#6f8f34', 3);
+  box(c, x - 20, y - 74, 40, 56, 14, '#8a4f2a'); ell(c, x + 10, y - 45, 3, 3, '#ffd23f', 0); box(c, x - 68, y - 72, 32, 28, 6, '#8fd8f0'); box(c, x + 36, y - 72, 32, 28, 6, '#8fd8f0'); box(c, x - 26, y - 86, 52, 9, 3, '#d6372c', 2);
 }
-// the still ground, painted once
-const ground = document.createElement('canvas'); ground.width = WW; ground.height = WH;
-(function paintGround() {
+function barn(c, x, y) {
+  shade(c, x, y + 4, 78, 14); box(c, x - 62, y - 78, 124, 80, 6, '#d9573c'); path(c, [[x - 76, y - 72], [x - 40, y - 118], [x + 40, y - 118], [x + 76, y - 72]], '#9a3b2c');
+  box(c, x - 26, y - 46, 52, 48, 4, '#f6dcae'); stroke(c, [[x - 26, y - 46], [x + 26, y + 2]], INK, 3); stroke(c, [[x + 26, y - 46], [x - 26, y + 2]], INK, 3); item(c, 'lua', x, y - 92, 0.9);
+}
+function pen(c, x, y, t) {
+  ell(c, x, y, 112, 58, '#c9a46a'); ell(c, x + 22, y - 6, 56, 26, '#6cc6e6');
+  duck(c, x - 56, y + 6, t, 0); duck(c, x + 14, y - 14, t, 1); duck(c, x + 34, y + 28, t, 2);
+  for (let a = 0.15; a < 6.2; a += 0.42) { const px = x + Math.cos(a) * 112, py = y + Math.sin(a) * 58; if (py > y - 70) box(c, px - 4, py - 22, 8, 26, 3, '#b07a44', 2); }
+}
+function kitchen(c, x, y, t, busy) {
+  shade(c, x, y + 6, 76, 14); box(c, x - 58, y - 66, 116, 70, 8, '#e8d2a8'); path(c, [[x - 72, y - 60], [x, y - 112], [x + 72, y - 60]], '#c9743c');
+  box(c, x + 28, y - 116, 18, 34, 3, '#8a6a55'); ell(c, x, y - 16, 30, 16, '#555a66'); ell(c, x, y - 26, 30, 8, '#7b8291'); item(c, 'banh', x, y - 40, 0.8);
+  if (busy) { for (let i = 0; i < 3; i++) { const k = (t * 0.6 + i / 3) % 1; ell(c, x + 37 + Math.sin(k * 6) * 6, y - 122 - k * 50, 6 + k * 10, 6 + k * 8, `rgba(255,255,255,${0.8 - k * 0.8})`, 0); } path(c, [[x - 10, y + 2], [x, y - 13 - Math.sin(t * 14) * 3], [x + 10, y + 2]], '#ff8a1f', 2); }
+}
+// still background, painted once
+const ground = document.createElement('canvas'); ground.width = W; ground.height = H;
+(function () {
   const c = ground.getContext('2d');
-  R(c, 0, 0, WW, WH, '#6fae4c');
-  for (let y = 0; y < WH; y += 4) for (let x = 0; x < WW; x += 4) {
-    const h = hash(x, y);
-    if (h > 0.82) R(c, x, y, 4, 2, '#7cbc55'); else if (h < 0.1) R(c, x, y, 3, 3, '#5e9a42');
-    if (h > 0.992) { R(c, x, y, 2, 2, '#ffe27a'); }
-  }
-  for (let x = 0; x < WW; x++) {
-    const cy = riverY(x), hw = riverH(x), top = Math.round(cy - hw), bot = Math.round(cy + hw);
-    R(c, x, top - 6, 1, 6, '#a98a54'); R(c, x, top - 2, 1, 2, '#7a5c38'); R(c, x, bot, 1, 7, '#a98a54');
-    R(c, x, top, 1, bot - top, '#9a7b55'); R(c, x, top + 5, 1, bot - top - 10, '#8e7656'); R(c, x, top + 16, 1, bot - top - 32, '#836f57');
-    R(c, x, top, 1, 3, '#b89a6e');
-  }
-  R(c, 36, 190, 100, 8, '#c2a06a'); R(c, 82, 194, 250, 10, '#c2a06a'); R(c, 314, 196, 12, 86, '#c2a06a'); R(c, 324, 206, 50, 8, '#c2a06a');
-  for (let x = 140; x < WW; x += 23) { // bụi dừa nước dọc bờ
-    if (Math.abs(x - DOCK.x) < 50) continue;
-    for (const side of [-1, 1]) {
-      if (hash(x, side) < 0.35) continue;
-      const y = riverY(x) + side * (riverH(x) + (side < 0 ? 4 : 12));
-      for (let k = -3; k <= 3; k++) for (let i = 0; i < 12; i++) R(c, x + k * i * 0.5, y - i + Math.abs(k) * i * i / 24, 2, 2, i % 3 ? '#3f8a3e' : '#5cab49');
-    }
-  }
-  R(c, DOCK.x - 11, 278, 22, 24, '#8f5f34'); for (let y = 280; y < 302; y += 5) R(c, DOCK.x - 11, y, 22, 1, '#6b4426');
-  R(c, DOCK.x - 11, 298, 3, 10, '#4a2c1c'); R(c, DOCK.x + 8, 298, 3, 10, '#4a2c1c');
-  house(c);
-  for (let i = 0; i < 70; i++) {
-    const x = 20 + hash(i, 3) * (WW - 40), up = hash(i, 7) > 0.4;
-    const y = up ? Math.min(riverY(x) - riverH(x) - 18, 40 + hash(i, 9) * 200) : riverY(x) + riverH(x) + 36 + hash(i, 11) * 50;
-    if (x < 440 && y > 80 && y < 300) continue;
-    palm(c, x, y, 24 + Math.floor(hash(i, 5) * 20));
-  }
-  palm(c, 20, 140, 40); palm(c, 138, 132, 34); palm(c, 420, 170, 38);
+  const gr = c.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#9bdc5a'); gr.addColorStop(1, '#73c044'); c.fillStyle = gr; c.fillRect(0, 0, W, H);
+  for (let i = 0; i < 500; i++) { const x = hash(i, 1) * W, y = 60 + hash(i, 2) * 440; if (i % 9) stroke(c, [[x - 4, y - 5], [x, y], [x + 4, y - 6]], 'rgba(60,120,30,.35)', 2); else { ell(c, x, y, 3.5, 3.5, i % 2 ? '#fff6a8' : '#ffc4dc', 0); } }
+  const bank = x => 512 + Math.sin(x / 140) * 14;
+  const edge = off => { const p = [[0, H]]; for (let x = 0; x <= W; x += 20) p.push([x, bank(x) + off]); p.push([W, H]); return p; };
+  path(c, edge(-14), '#e0b774', 3); path(c, edge(8), '#4fb6d8', 3); path(c, edge(60), '#45a8cf', 0);
+  // paths
+  for (const pts of [[[170, 262], [300, 232], [420, 300], [470, 400], [640, 470], [640, 520]], [[640, 470], [860, 420], [1040, 430]]]) stroke(c, pts, '#e9c98a', 24);
+  box(c, 606, 488, 68, 62, 6, '#c08a50'); for (let y = 500; y < 548; y += 12) stroke(c, [[610, y], [670, y]], '#8a5c30', 3);
+  for (const [x, y, s] of [[60, 190, 1.1], [62, 440, 0.9], [1215, 200, 1.1], [820, 160, 0.8], [1235, 450, 0.9], [200, 440, 0.7]]) palm(c, x, y, s);
+  for (let x = 30; x < W; x += 95) { if (Math.abs(x - 640) < 60) continue; for (const a of [-2.5, -2.0, -1.57, -1.1, -0.6]) stroke(c, [[x, bank(x) + 6], [x + Math.cos(a) * 30, bank(x) + 6 + Math.sin(a) * 34]], '#3f9a3e', 6); }
+  house(c, 165, 262);
 })();
 
 // ---- State ---------------------------------------------------------------------------
-let scene, state, dayBase = 1;
-function freshState() {
-  return {
-    t: 0, day: 1, hour: 6, money: 20, seeds: 4, rice: 0, cargo: 0, friend: 0, gaveDay: 0, giftedDay: 0, total: 0,
-    earned: 0, spent: 0, soldN: 0, score: 0, gained: '', sel: 0, cool: 0, bump: 0, lost: 0,
-    tet: {}, p: { x: 100, y: 210, walk: 0 }, b: { x: MOOR.x, y: MOOR.y, vx: 0, vy: 0, dir: 1 }, inBoat: false,
-    plots: PLOTS.map((_, i) => ({ open: i < 4, g: i === 0 ? tune.grow_days : i < 3 ? 1 : -1, wet: i === 1 })),
-    floats: [], toasts: [], weeds: [], prices: [], want: [], talk: '', shop: null,
-  };
+let scene, state;
+const need = lv => Math.round([0, 12, 40, 90, 170, 290, 460, 700][Math.min(lv - 1, 7)] * tune.xp_scale + Math.max(0, lv - 8) * 300);
+const pick = a => a[Math.floor(rng() * a.length)];
+function unlocked() { const l = state.level, a = ['lua']; if (l >= 2) a.push('bap'); if (l >= LV.duck) a.push('trung'); if (l >= 3) a.push('khoai'); if (l >= LV.banh) a.push('banh'); if (l >= 4) a.push('dua'); return a; }
+function makeOrder(i) {
+  const pool = unlocked(), first = state.level < 2 ? 'lua' : pick(pool), want = [first];
+  if (state.level >= 2 && rng() < 0.6) { const other = pick(pool.filter(x => x !== first)); if (other) want.push(other); }
+  const lines = want.map(id => ({ id, n: ITEMS[id].base >= 30 ? 1 + Math.floor(rng() * 2) : 2 + Math.floor(rng() * (2 + Math.min(state.level, 4))) }));
+  if (state.total === 0 && i === 0) lines.splice(0, lines.length, { id: 'lua', n: 4 });
+  const value = lines.reduce((s, l) => s + l.n * ITEMS[l.id].base, 0);
+  return { lines, pay: Math.round(value * tune.order_bonus), xp: Math.max(3, Math.round(value / 4)) };
 }
-function newDayMarket() {
-  const spread = tune.price_spread + tune.spread_grow * Math.min(state.day - 1, 4);
-  state.prices = SELLERS.map(s => s.kind === 'buy' ? Math.max(4, Math.round(tune.price_base + s.bias + (rng() * 2 - 1) * spread)) : 0);
-  state.want = SELLERS.map(s => s.want);
-  const n = state.day === 1 ? tune.weeds_day1 : tune.weeds_day2 + tune.weeds_more * (state.day - 2);
-  state.weeds = [];
-  for (let i = 0; i < n; i++) {
-    const x = 420 + (i + rng()) * (700 / Math.max(1, n));
-    state.weeds.push({ x, off: (rng() * 2 - 1) * 0.75 });
-  }
-}
+function newPrices() { for (const id in ITEMS) state.prices[id] = Math.max(1, Math.round(ITEMS[id].base * (1 + (rng() * 2 - 1) * tune.price_swing))); }
 function reset() {
   seed = Number(params.get('seed')) || CONFIG.seed;
-  state = freshState(); newDayMarket();
-  toast('Ruộng đầu tiên đã chín. Đi lại gần và bấm Space để gặt!', 7);
+  state = {
+    t: 0, coins: tune.start_coins, xp: 0, level: 1, total: 0, score: 0, gained: '', barn: tune.barn_cap, priceT: tune.price_every,
+    inv: { lua: 0, bap: 0, khoai: 0, dua: 0, trung: 0, banh: 0 }, prices: {}, tet: {}, done: false,
+    plots: PLOTS.map((p, i) => ({ open: p.early, crop: null, g: 0, wet: false })),
+    duck: { t: -1 }, cook: { t: -1 }, orders: [], cur: 0, key: false,
+    panel: null, mode: null, seed: 'lua', tray: null, hover: -1, floats: [], fly: [], toast: null, saveT: 0,
+  };
+  // two ripe plots and two growing, so the first tap pays at once
+  [[0, 1], [1, 1], [4, 0.55], [5, 0.25]].forEach(([i, f]) => { state.plots[i].crop = 'lua'; state.plots[i].g = f * tune.time_lua; });
+  newPrices(); state.orders = BUYERS.map((b, i) => ({ o: makeOrder(i), wait: 0, leave: 0 }));
+  toast('Kéo liềm qua những ô lúa vàng để gặt!', 8);
 }
-function saveGame() {
-  try { localStorage.setItem(SAVE, JSON.stringify({ state: Object.assign({}, state, { floats: [], toasts: [] }), seed })); } catch (e) { /* storage blocked: play without saving */ }
-}
+const store = () => Object.values(state.inv).reduce((a, b) => a + b, 0);
+function saveGame() { try { localStorage.setItem(SAVE, JSON.stringify({ at: Date.now(), seed, state: Object.assign({}, state, { floats: [], fly: [], toast: null, panel: null, mode: null, tray: null }) })); } catch (e) { /* storage blocked: play without saving */ } }
+function hasSave() { try { return !!localStorage.getItem(SAVE); } catch (e) { return false; } }
 function loadGame() {
-  try { const d = JSON.parse(localStorage.getItem(SAVE)); if (!d) return false; reset(); state = d.state; seed = d.seed; state.toasts = []; state.floats = []; return true; } catch (e) { return false; }
+  try {
+    const d = JSON.parse(localStorage.getItem(SAVE)); if (!d) return false;
+    reset(); state = d.state; seed = d.seed; state.floats = []; state.fly = [];
+    const away = Math.max(0, Math.min(tune.offline_cap, (Date.now() - d.at) / 1000)); // one catch-up, once, at load
+    grow(away);
+    toast(away > 30 ? 'Chào mừng trở lại! Ruộng vẫn lớn khi bạn đi vắng.' : 'Chơi tiếp nhé!', 4); return true;
+  } catch (e) { return false; }
 }
-const hasSave = () => { try { return !!localStorage.getItem(SAVE); } catch (e) { return false; } };
-function toast(s, sec = 3.2) { state.toasts.push({ s, t: sec }); if (state.toasts.length > 3) state.toasts.shift(); }
-function float(x, y, s, col, icon) { state.floats.push({ x, y, s, col, icon, t: 0 }); }
+function toast(s, sec = 3.5) { state.toast = { s, t: sec }; }
+function float(x, y, s, col = '#fff') { state.floats.push({ x, y, s, col, t: 0 }); }
+function fly(id, x, y, tx, ty) { state.fly.push({ id, x, y, tx, ty, t: 0 }); }
 const sfx = {
-  plant() { tone(220, 0.1, 'triangle'); },
-  water() { tone(520, 0.08, 'sine'); setTimeout(() => tone(380, 0.12, 'sine'), 60); },
-  pop() { tone(660, 0.07, 'square', 0.18); setTimeout(() => tone(990, 0.12, 'square', 0.18), 70); },
-  coin() { tone(988, 0.08, 'square', 0.2); setTimeout(() => tone(1319, 0.2, 'square', 0.2), 80); },
-  bump() { tone(90, 0.25, 'sawtooth', 0.3); },
-  no() { tone(150, 0.15, 'square', 0.2); },
-  splash() { tone(180 + Math.random() * 60, 0.09, 'sine', 0.1); },
-  day() { [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.25, 'triangle'), i * 130)); },
+  plant() { tone(240 + Math.random() * 40, 0.09, 'triangle'); }, water() { tone(560, 0.07, 'sine'); setTimeout(() => tone(400, 0.1, 'sine'), 50); },
+  pop() { tone(620 + Math.random() * 120, 0.08, 'triangle', 0.3); setTimeout(() => tone(930, 0.1, 'triangle', 0.25), 60); },
+  coin() { tone(988, 0.08, 'square', 0.15); setTimeout(() => tone(1319, 0.2, 'square', 0.15), 80); }, no() { tone(150, 0.15, 'square', 0.15); }, tap() { tone(440, 0.05, 'triangle', 0.2); },
+  up() { [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'triangle'), i * 110)); },
 };
 
 // ---- Rules ----------------------------------------------------------------------------
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-const actKey = () => pressed('Space') || pressed('KeyE') || pressed('Enter');
-const NEIGH = { x: 374, y: 212 };
-function target() { // what Space would do now
+const dur = id => tune['time_' + id];
+const ripe = p => p.crop && p.g >= dur(p.crop);
+function grow(sec) {
   const s = state;
-  if (s.inBoat) {
-    for (let i = 0; i < SELLERS.length; i++) if (dist(s.b, SELLERS[i]) < 52) return { type: 'seller', i, label: s.hour >= tune.market_close ? 'Chợ đã tan, mai quay lại' : (SELLERS[i].kind === 'buy' ? 'Bán lúa cho ' : 'Mua ở ') + SELLERS[i].name };
-    if (dist(s.b, MOOR) < 46) return { type: 'leave', label: 'Lên bờ' };
-    return null;
-  }
-  let best = null, bd = 27;
-  PLOTS.forEach((p, i) => { const d = dist(s.p, { x: p.x, y: p.y + 4 }); if (d < bd) { bd = d; best = i; } });
-  if (best !== null) {
-    const pl = s.plots[best];
-    if (!pl.open) return { type: 'open', i: best, label: `Mở thêm ô ruộng (${tune.plot_cost}k)` };
-    if (pl.g >= tune.grow_days) return { type: 'harvest', i: best, label: 'Gặt lúa' };
-    if (pl.g < 0) return { type: 'sow', i: best, label: s.seeds ? 'Gieo giống' : 'Hết lúa giống' };
-    if (!pl.wet) return { type: 'water', i: best, label: 'Tát nước vào ruộng' };
-  }
-  if (dist(s.p, NEIGH) < 30) return { type: 'talk', label: 'Trò chuyện với Cô Bảy' };
-  if (dist(s.p, DOOR) < 24) return { type: 'sleep', label: 'Đi ngủ (kết thúc ngày)' };
-  if (dist(s.p, DOCK) < 26) return { type: 'board', label: 'Xuống ghe' };
-  return null;
+  for (const p of s.plots) if (p.crop && !ripe(p)) p.g = Math.min(dur(p.crop), p.g + sec * (p.wet ? tune.water_boost : 1));
+  if (s.duck.t > 0) s.duck.t = Math.max(0, s.duck.t - sec);
+  if (s.cook.t > 0) s.cook.t = Math.max(0, s.cook.t - sec);
 }
-function act(tg) {
+function gainXp(n) {
+  const s = state; s.xp += n;
+  while (s.xp >= need(s.level + 1)) {
+    s.level++; sfx.up(); s.coins += 10 * s.level;
+    const what = { 2: 'trồng bắp và nuôi vịt', 3: 'khoai lang và lò bánh tét', 4: 'dưa hấu' }[s.level];
+    toast(`Lên cấp ${s.level}! Thưởng ${10 * s.level} xu${what ? `, mở ${what}` : ''}.`, 6);
+  }
+}
+function add(id, n, x, y) {
+  const s = state, room = s.barn - store(), k = Math.min(n, room);
+  if (k <= 0) { toast('Kho đầy! Giao hàng, bán bớt ở chợ nổi, hoặc nới kho.'); sfx.no(); return false; }
+  s.inv[id] += k; float(x, y - 30, `+${k} ${ITEMS[id].name}`); fly(id, x, y, BARN.x, BARN.y - 60); gainXp(k); return true;
+}
+const openCount = () => state.plots.filter(p => p.open).length;
+const nextPlotCost = () => tune.plot_cost * Math.max(1, openCount() - 5);
+function plotAction(i) { const p = state.plots[i]; return !p.open ? 'buy' : !p.crop ? 'sow' : ripe(p) ? 'harvest' : !p.wet ? 'water' : 'wait'; }
+function harvest(i) { const p = state.plots[i], at = PLOTS[i]; if (!ripe(p)) return; if (add(p.crop, tune.crop_yield, at.x, at.y)) { p.crop = null; p.g = 0; p.wet = false; sfx.pop(); } }
+function water(i) { const p = state.plots[i]; if (plotAction(i) !== 'water') return; p.wet = true; float(PLOTS[i].x, PLOTS[i].y - 20, 'Mát quá!', '#d8f6ff'); sfx.water(); }
+function sow(i, id) {
+  const s = state; if (plotAction(i) !== 'sow') return;
+  const c = CROPS[id], paid = s.coins >= c.cost;
+  if (!paid) { // never a dead end: rice can always be sown on credit of nothing
+    if (!(id === 'lua' && store() === 0 && !s.plots.some(p => p.crop))) { toast('Chưa đủ xu mua giống.'); sfx.no(); s.mode = null; return; }
+  } else s.coins -= c.cost;
+  const p = s.plots[i]; p.crop = id; p.g = 0; p.wet = false; sfx.plant(); if (paid) float(PLOTS[i].x, PLOTS[i].y - 10, `-${c.cost} xu`, '#ffe27a');
+}
+function buyPlot(i) { const s = state, c = nextPlotCost(); if (s.coins < c) { toast(`Cần ${c} xu để mở ô này.`); return sfx.no(); } s.coins -= c; s.plots[i].open = true; sfx.coin(); toast('Có thêm một ô ruộng!'); }
+function duckTap() {
   const s = state;
-  if (tg.type === 'harvest') { const p = PLOTS[tg.i]; s.plots[tg.i] = { open: true, g: -1, wet: s.plots[tg.i].wet }; s.rice += tune.yield_rice; float(p.x, p.y - 10, `+${tune.yield_rice} giạ`, '#ffe27a', 'rice'); sfx.pop(); }
-  else if (tg.type === 'sow') { if (!s.seeds) { toast('Hết giống. Mua ở Ghe Tạp Hóa Tết, hoặc hỏi Cô Bảy.'); sfx.no(); return; } s.seeds--; s.plots[tg.i].g = 0; sfx.plant(); }
-  else if (tg.type === 'water') { s.plots[tg.i].wet = true; float(PLOTS[tg.i].x, PLOTS[tg.i].y - 8, 'đã có nước', '#a8e6ff'); sfx.water(); }
-  else if (tg.type === 'open') { if (s.money < tune.plot_cost) { toast('Chưa đủ tiền mở ruộng.'); sfx.no(); return; } s.money -= tune.plot_cost; s.spent += tune.plot_cost; s.plots[tg.i].open = true; sfx.coin(); toast('Có thêm một ô ruộng!'); }
-  else if (tg.type === 'board') {
-    s.inBoat = true; s.b.x = MOOR.x; s.b.y = MOOR.y; s.b.vx = s.b.vy = 0;
-    const n = Math.min(s.rice, tune.boat_cap - s.cargo); s.rice -= n; s.cargo += n; sfx.splash();
-    toast(s.cargo ? `Ghe chở ${s.cargo} giạ. Chèo sang phải để tới chợ nổi.` : 'Ghe trống. Chèo sang phải để tới chợ nổi.');
-    if (s.day > 1) toast('Nước ròng đang đẩy ghe ngược lại, né lục bình nghe!', 4);
-  } else if (tg.type === 'leave') { s.inBoat = false; s.p.x = DOCK.x; s.p.y = DOCK.y - 2; s.b.x = MOOR.x; s.b.y = MOOR.y; s.b.vx = s.b.vy = 0; }
-  else if (tg.type === 'sleep') endDay(false);
-  else if (tg.type === 'talk') openTalk();
-  else if (tg.type === 'seller') { if (s.hour >= tune.market_close) { sfx.no(); return; } s.shop = tg.i; s.sel = 0; s.b.vx = s.b.vy = 0; scene = 'shop'; }
+  if (s.level < LV.duck) { toast(`Chuồng vịt mở ở cấp ${LV.duck}.`); return sfx.no(); }
+  if (s.duck.t === 0) { if (add('trung', 3, PEN.x, PEN.y)) { s.duck.t = -1; sfx.pop(); } return; }
+  if (s.duck.t > 0) return toast(`Vịt đang ăn, còn ${Math.ceil(s.duck.t)} giây.`);
+  if (s.inv.lua < 2) { toast('Cần 2 lúa cho vịt ăn.'); return sfx.no(); }
+  s.inv.lua -= 2; s.duck.t = tune.time_egg; sfx.plant(); toast('Đã cho vịt ăn lúa. Chờ nhặt trứng nhé.');
 }
-function openTalk() {
-  const s = state; s.sel = 0; scene = 'talk';
-  if (!s.seeds && !s.plots.some(p => p.g >= 0) && s.giftedDay !== s.day) { s.seeds += 3; s.giftedDay = s.day; s.talk = 'Hết giống rồi hả con? Cô cho ba bụm nè, gieo đi.'; return; }
-  const lines = s.friend >= 2 ? ['Sáng nào cô cũng để dành giống cho con đó.', 'Ghe Bác Sáu trả giá cao, mà mua ít hà.', 'Tết này ghé nhà cô ăn bánh nghe.']
-    : ['Coi cây bẹo nghe con: ghe treo gì là mua bán thứ đó.', 'Qua ngày mai nước ròng, chèo ra chợ nặng tay lắm.', 'Ruộng thiếu nước thì lúa đứng đó chờ, không chết đâu.'];
-  s.talk = lines[(s.day - 1) % 3] + (s.gaveDay ? ` (Giạ lúa bữa ngày ${s.gaveDay} thơm lắm!)` : '');
-}
-function talkRows() {
-  const s = state, rows = [];
-  if (s.rice > 0 && s.gaveDay !== s.day) rows.push({ label: 'Biếu cô 1 giạ lúa', run() { s.rice--; s.gaveDay = s.day; s.friend++; sfx.pop(); s.talk = s.friend >= 2 ? 'Con dễ thương quá! Từ mai cô cho giống mỗi sáng.' : 'Cô cảm ơn nghe. Tình làng nghĩa xóm mà.'; } });
-  rows.push({ label: 'Chào cô', run() { scene = 'play'; } });
-  return rows;
-}
-function shopRows() {
-  const s = state, i = s.shop, seller = SELLERS[i], rows = [];
-  if (seller.kind === 'buy') {
-    const n = Math.min(s.cargo, s.want[i]), price = s.prices[i];
-    const sell = k => { if (k < 1) { sfx.no(); return; } const got = k * price; s.cargo -= k; s.want[i] -= k; s.money += got; s.earned += got; s.total += got; s.score = s.total; s.soldN += k; float(seller.x, seller.y - 30, `+${got}k`, '#ffe27a'); sfx.coin(); };
-    rows.push({ label: n ? `Bán hết ${n} giạ  (+${n * price}k)` : s.cargo ? 'Ghe này mua đủ rồi' : 'Trên ghe không có lúa', off: !n, run: () => sell(n) });
-    if (n > 1) rows.push({ label: `Bán 1 giạ  (+${price}k)`, run: () => sell(1) });
-  } else {
-    const c = tune.seed_cost;
-    rows.push({ label: `Lúa giống x1  (${c}k)`, off: s.money < c, run() { if (s.money < c) return sfx.no(); s.money -= c; s.spent += c; s.seeds++; sfx.coin(); } });
-    rows.push({ label: `Lúa giống x4  (${c * 4}k)`, off: s.money < c * 4, run() { if (s.money < c * 4) return sfx.no(); s.money -= c * 4; s.spent += c * 4; s.seeds += 4; sfx.coin(); } });
-    for (const t of TET) rows.push({
-      label: s.tet[t.id] ? `${t.name}: đã sắm` : `${t.name}  (${t.cost}k)`, icon: t.id, off: s.tet[t.id] || s.money < t.cost,
-      run() {
-        if (s.tet[t.id] || s.money < t.cost) return sfx.no();
-        s.money -= t.cost; s.spent += t.cost; s.tet[t.id] = true; sfx.coin(); float(seller.x, seller.y - 30, t.name, '#ffb3b3', t.id);
-        if (TET.every(x => s.tet[x.id])) { s.gained = s.day <= tune.goal_days ? `Tết tươm tất sau ${s.day} ngày!` : `Sắm đủ Tết, trễ ${s.day - tune.goal_days} ngày mà vẫn vui!`; sfx.day(); scene = 'results'; }
-      },
-    });
-  }
-  rows.push({ label: 'Chèo đi', run() { scene = 'play'; } });
-  return rows;
-}
-function endDay(late) {
+function cookTap() {
   const s = state;
-  let ripe = 0, waited = 0;
-  for (const pl of s.plots) { if (pl.g >= 0 && pl.g < tune.grow_days) { if (pl.wet) pl.g++; else waited++; } pl.wet = false; if (pl.g >= tune.grow_days) ripe++; }
-  const fee = late ? Math.min(5, s.money) : 0; s.money -= fee; s.spent += fee;
-  s.summary = { day: s.day, earned: s.earned, spent: s.spent, sold: s.soldN, ripe, waited, late, fee };
-  s.day++; s.hour = 6; s.earned = s.spent = s.soldN = 0;
-  s.inBoat = false; s.p.x = 100; s.p.y = 206; s.b.x = MOOR.x; s.b.y = MOOR.y; s.b.vx = s.b.vy = 0;
-  if (s.friend >= 2) { s.seeds += 2; s.summary.gift = true; }
-  newDayMarket(); s.toasts = []; s.floats = []; saveGame(); sfx.day(); scene = 'night';
+  if (s.level < LV.banh) { toast(`Lò bánh tét mở ở cấp ${LV.banh}.`); return sfx.no(); }
+  if (s.cook.t === 0) { if (add('banh', 1, KITCHEN.x, KITCHEN.y)) { s.cook.t = -1; sfx.pop(); } return; }
+  if (s.cook.t > 0) return toast(`Bánh đang nấu, còn ${Math.ceil(s.cook.t)} giây.`);
+  if (s.inv.lua < 3 || s.inv.trung < 1) { toast('Bánh tét cần 3 lúa và 1 trứng vịt.'); return sfx.no(); }
+  s.inv.lua -= 3; s.inv.trung -= 1; s.cook.t = tune.time_banh; sfx.water();
 }
-const ebb = () => state.day > 1 ? tune.ebb_current : 0;
-const weedPos = w => ({ x: w.x, y: riverY(w.x) + w.off * riverH(w.x) });
+const canDeliver = o => o && o.lines.every(l => state.inv[l.id] >= l.n);
+function deliver(i) {
+  const s = state, slot = s.orders[i], o = slot.o; if (!canDeliver(o)) return sfx.no();
+  for (const l of o.lines) { s.inv[l.id] -= l.n; fly(l.id, BARN.x, BARN.y - 60, BUYERS[i].x, 610); }
+  s.coins += o.pay; s.total += o.pay; s.score = s.total; float(BUYERS[i].x, 540, `+${o.pay} xu`, '#ffe27a'); float(BUYERS[i].x, 575, `+${o.xp} kinh nghiệm`, '#d8ffb0');
+  slot.leave = 0.001; s.panel = null; sfx.coin(); gainXp(o.xp);
+}
+function sell(id, n) { const s = state, k = Math.min(n, s.inv[id]); if (k < 1) return sfx.no(); const got = k * s.prices[id]; s.inv[id] -= k; s.coins += got; s.total += got; s.score = s.total; float(MARKET.x, 540, `+${got} xu`, '#ffe27a'); sfx.coin(); }
+function buyTet(t) {
+  const s = state; if (s.tet[t.id] || s.coins < t.cost) return sfx.no();
+  s.coins -= t.cost; s.tet[t.id] = true; sfx.coin();
+  if (!s.done && TET.every(x => s.tet[x.id])) { s.done = true; s.gained = 'Nhà mình đã sắm đủ Tết!'; s.panel = null; sfx.up(); saveGame(); scene = 'results'; }
+}
+
+// ---- Pointer and buttons ----------------------------------------------------------------
+const ptr = { x: 0, y: 0, down: false, tap: false };
+let buttons = []; // filled by the draw, read by the next step
+function at(e) { const r = canvas.getBoundingClientRect(); ptr.x = (e.clientX - r.left) / r.width * W; ptr.y = (e.clientY - r.top) / r.height * H; }
+canvas.addEventListener('pointerdown', e => { at(e); ptr.down = true; ptr.tap = true; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', at);
+addEventListener('pointerup', () => { ptr.down = false; });
+addEventListener('pointercancel', () => { ptr.down = false; });
+const inside = (b, x, y) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+const plotAt = (x, y) => PLOTS.findIndex(p => Math.abs(x - p.x) / TW + Math.abs(y - p.y) / TH <= 1);
+function tapWorld() {
+  const s = state, { x, y } = ptr;
+  for (let i = buttons.length - 1; i >= 0; i--) if (inside(buttons[i], x, y)) { buttons[i].run(); return; }
+  if (s.panel) { s.panel = null; return; }
+  const i = plotAt(x, y);
+  if (i >= 0) {
+    const a = plotAction(i);
+    if (a === 'buy') buyPlot(i);
+    else if (a === 'harvest') { s.mode = 'harvest'; s.tray = null; }
+    else if (a === 'water') { s.mode = 'water'; s.tray = null; const p = s.plots[i]; float(PLOTS[i].x, PLOTS[i].y - 45, `còn ${Math.ceil((dur(p.crop) - p.g))} giây`); }
+    else if (a === 'sow') { if (s.tray === null) { s.tray = i; sfx.tap(); } else { s.mode = 'sow'; } }
+    else { const p = s.plots[i]; float(PLOTS[i].x, PLOTS[i].y - 30, `còn ${Math.ceil((dur(p.crop) - p.g) / tune.water_boost)} giây`); }
+    return;
+  }
+  s.tray = null;
+  BUYERS.forEach((b, k) => { if (Math.abs(x - b.x - 15) < 95 && y > 530 && y < 680 && s.orders[k].o && !s.orders[k].leave) { s.panel = { order: k }; sfx.tap(); } });
+  if (Math.abs(x - MARKET.x) < 120 && y > 510 && y < 680) { s.panel = 'market'; sfx.tap(); }
+  if (Math.abs(x - BARN.x) < 76 && Math.abs(y - (BARN.y - 55)) < 68) { s.panel = 'barn'; sfx.tap(); }
+  if (Math.abs(x - PEN.x) < 115 && Math.abs(y - PEN.y) < 62) duckTap();
+  if (Math.abs(x - KITCHEN.x) < 74 && Math.abs(y - (KITCHEN.y - 55)) < 70) cookTap();
+}
 function playUpdate(dt) {
-  const s = state;
-  s.t += dt; s.hour += dt * 12 / tune.day_seconds; s.bump = Math.max(0, s.bump - dt); s.cool = Math.max(0, s.cool - dt);
-  const ax = (down.has('ArrowRight') || down.has('KeyD') ? 1 : 0) - (down.has('ArrowLeft') || down.has('KeyA') ? 1 : 0);
-  const ay = (down.has('ArrowDown') || down.has('KeyS') ? 1 : 0) - (down.has('ArrowUp') || down.has('KeyW') ? 1 : 0);
-  const len = Math.hypot(ax, ay) || 1;
-  if (!s.inBoat) {
-    const v = tune.walk_speed;
-    let nx = s.p.x + ax / len * v * dt, ny = s.p.y + ay / len * v * dt;
-    nx = Math.max(16, Math.min(440, nx)); ny = Math.max(150, Math.min(286, ny));
-    if (nx > 34 && nx < 130 && ny < 184) ny = 184; // the house
-    s.p.x = nx; s.p.y = ny; s.p.walk = ax || ay ? s.p.walk + dt : 0;
-  } else {
-    const b = s.b, acc = tune.boat_accel * (1 - tune.load_slow * s.cargo / tune.boat_cap);
-    b.vx += ax / len * acc * dt; b.vy += ay / len * acc * dt;
-    const drag = Math.exp(-tune.boat_drag * dt); b.vx *= drag; b.vy *= drag;
-    if (ax) b.dir = ax;
-    const cur = b.x > 420 && b.x < 1130 ? ebb() : 0;
-    b.x += (b.vx - cur) * dt; b.y += b.vy * dt;
-    b.x = Math.max(150, Math.min(WW - 34, b.x));
-    const top = riverY(b.x) - riverH(b.x) + 9, bot = riverY(b.x) + riverH(b.x) - 8;
-    if (b.y < top) { b.y = top; b.vy = Math.abs(b.vy) * 0.25; } if (b.y > bot) { b.y = bot; b.vy = -Math.abs(b.vy) * 0.25; }
-    for (const q of SELLERS) { const dx = b.x - q.x, dy = (b.y - q.y) * 2, d = Math.hypot(dx, dy); if (d < 40 && d > 0) { b.x = q.x + dx / d * 40; b.y = q.y + dy / d * 20; b.vx *= 0.5; b.vy *= 0.5; } }
-    for (const w of s.weeds) {
-      const p = weedPos(w), dx = b.x - p.x, dy = b.y - p.y;
-      if (Math.abs(dx) < 27 && Math.abs(dy) < 13) {
-        const sp = Math.hypot(b.vx, b.vy);
-        if (sp > tune.bump_speed && s.bump <= 0) {
-          s.bump = 1.2; sfx.bump(); b.vx *= -0.3; b.vy *= -0.3;
-          if (s.cargo > 0) { s.cargo--; s.lost++; float(b.x, b.y - 16, '-1 giạ', '#ffb3a0', 'rice'); } else float(b.x, b.y - 16, 'Cụp!', '#fff');
-        } else { const k = Math.exp(-3 * dt); b.vx *= k; b.vy *= k; }
-      }
-    }
-    if ((ax || ay) && s.cool <= 0) { sfx.splash(); s.cool = 0.5; }
-  }
-  for (const w of s.weeds) { w.x -= ebb() * 0.25 * dt; if (w.x < 430) w.x += 690; }
-  for (const f of s.floats) f.t += dt; s.floats = s.floats.filter(f => f.t < 1.6);
-  for (const t of s.toasts) t.t -= dt; s.toasts = s.toasts.filter(t => t.t > 0);
-  const tg = target();
-  if (tg) {
-    const chore = ['harvest', 'sow', 'water'].includes(tg.type);
-    if (actKey()) { s.chain = tg.type; act(tg); s.hold = 0; }
-    else if (chore && tg.type === s.chain && (down.has('Space') || down.has('KeyE')) && (s.hold = (s.hold || 0) + dt) > 0.16 && !(tg.type === 'sow' && !s.seeds)) { act(tg); s.hold = 0; } // hold to work along a row
-  }
-  if (s.hour >= 20 && scene === 'play') endDay(true);
+  const s = state; s.t += dt; grow(dt);
+  s.priceT -= dt; if (s.priceT <= 0) { s.priceT = tune.price_every; newPrices(); toast('Chợ nổi đổi giá rồi đó!'); }
+  s.orders.forEach((slot, i) => {
+    if (slot.leave) { slot.leave += dt; if (slot.leave > 1.6) { slot.leave = 0; slot.o = null; slot.wait = tune.order_wait; } }
+    else if (!slot.o) { slot.wait -= dt; if (slot.wait <= 0) { slot.o = makeOrder(i); slot.come = 1; } }
+    if (slot.come > 0) slot.come = Math.max(0, slot.come - dt);
+  });
+  const tapped = ptr.tap;
+  if (ptr.tap) { ptr.tap = false; s.key = false; s.mode = null; tapWorld(); }
+  if ((ptr.down || tapped) && s.mode && !(tapped && s.mode === 'sow' && s.tray !== null && plotAt(ptr.x, ptr.y) < 0)) { const i = plotAt(ptr.x, ptr.y); if (i >= 0) { if (s.mode === 'harvest') harvest(i); else if (s.mode === 'water') water(i); else sow(i, s.seed); } }
+  if (!ptr.down) { if (s.mode === 'sow') { s.tray = s.plots.some((p, i) => plotAction(i) === 'sow') ? s.tray : null; } s.mode = null; }
+  // keyboard: arrows choose a plot, Space does its job, digits open things
+  const move = (d) => { s.key = true; s.cur = (s.cur + d + PLOTS.length) % PLOTS.length; };
+  if (pressed('ArrowRight')) move(1); if (pressed('ArrowLeft')) move(-1); if (pressed('ArrowDown')) move(4); if (pressed('ArrowUp')) move(-4);
+  if (pressed('Space') || pressed('Enter')) { s.key = true; const a = plotAction(s.cur); if (a === 'buy') buyPlot(s.cur); else if (a === 'harvest') harvest(s.cur); else if (a === 'water') water(s.cur); else if (a === 'sow') sow(s.cur, s.seed); }
+  if (pressed('Digit1')) s.panel = { order: 0 }; if (pressed('Digit2')) s.panel = { order: 1 }; if (pressed('Digit3')) s.panel = { order: 2 };
+  if (pressed('Digit4')) s.panel = 'market'; if (pressed('Digit5')) s.panel = 'barn'; if (pressed('Digit6')) s.panel = 'tet'; if (pressed('Digit7')) duckTap(); if (pressed('Digit8')) cookTap();
+  for (const f of s.floats) f.t += dt; s.floats = s.floats.filter(f => f.t < 1.4);
+  for (const f of s.fly) f.t += dt * 1.6; s.fly = s.fly.filter(f => f.t < 1);
+  if (s.toast && (s.toast.t -= dt) <= 0) s.toast = null;
+  if ((s.saveT += dt) > 5) { s.saveT = 0; if (params.get('manual') !== '1') saveGame(); }
 }
 
 // ---- Drawing ----------------------------------------------------------------------------
-function camera() {
-  const f = state.inBoat ? state.b : state.p;
-  return { x: Math.round(Math.max(0, Math.min(WW - VW, f.x - VW / 2 + (state.inBoat ? 40 * state.b.dir : 0)))), y: Math.round(Math.max(0, Math.min(WH - VH, f.y - VH / 2 - 8))) };
+function label(str, x, y, size, col = '#fff', align = 'center') {
+  ctx.font = `700 ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(4, size / 4.5); ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.strokeText(str, x, y); ctx.fillStyle = col; ctx.fillText(str, x, y);
 }
-function drawWorld(cam, showTarget) {
+function card(x, y, w, h) { box(ctx, x, y + 5, w, h, 18, 'rgba(40,25,10,.3)', 0); box(ctx, x, y, w, h, 18, '#fff1d0', 4); }
+function button(x, y, w, h, str, run, on = true, col = '#6fc53f', size = 20) {
+  box(ctx, x, y + 4, w, h, h / 2.6, 'rgba(60,35,15,.45)', 0); box(ctx, x, y, w, h, h / 2.6, on ? col : '#b9ad98', 3);
+  label(str, x + w / 2, y + h / 2 + 1, size); buttons.push({ x, y, w, h, run });
+}
+function bubble(x, y, id, t) { const b = Math.sin(t * 4) * 4; box(ctx, x - 26, y - 26 + b, 52, 48, 16, '#fff'); path(ctx, [[x - 7, y + 20 + b], [x, y + 32 + b], [x + 7, y + 20 + b]], '#fff', 0); item(ctx, id, x, y - 2 + b, 0.9); }
+function bar(x, y, f, secs) { box(ctx, x - 40, y - 8, 80, 16, 8, '#5a3b22', 2); if (f > 0.04) box(ctx, x - 38, y - 6, 76 * f, 12, 6, '#8ee04a', 0); label(`${secs}s`, x, y - 18, 16); }
+function drawFarm() {
   const s = state, t = s.t;
-  g.save(); g.translate(-cam.x, -cam.y);
-  g.drawImage(ground, 0, 0);
-  for (let i = 0; i < 160; i++) { // nước lấp lánh, chảy
-    const x = ((hash(i, 1) * WW - t * (6 + ebb() * 0.6)) % WW + WW) % WW;
-    if (x < cam.x - 20 || x > cam.x + VW) continue;
-    R(g, x, riverY(x) + (hash(i, 2) * 2 - 1) * (riverH(x) - 6), 4 + (i % 7), 1, Math.sin(t * 2 + i) > 0 ? '#b59d76' : '#a08a66');
-  }
-  s.plots.forEach((pl, i) => plotArt(g, PLOTS[i], pl, t));
-  const list = [];
-  for (const w of s.weeds) { const p = weedPos(w); list.push([p.y, () => weed(g, p.x, p.y, t)]); }
-  SELLERS.forEach((q, i) => list.push([q.y, () => sellerBoat(g, q, q.x, q.y, t)]));
-  list.push([s.b.y, () => {
-    const sp = Math.hypot(s.b.vx, s.b.vy);
-    if (s.inBoat && sp > 8) for (let i = 1; i < 6; i++) for (const side of [-1, 1]) R(g, s.b.x - s.b.dir * (20 + i * 7), s.b.y + side * (3 + i * 2) + Math.sin(t * 8 + i), 6, 1, `rgba(235,245,240,${0.6 - i * 0.1})`);
-    myBoat(g, s.b.x, s.b.y + Math.round(Math.sin(t * 2.4)), s.b.dir, s.cargo, s.inBoat, sp > 5 ? t : 0);
-  }]);
-  list.push([NEIGH.y, () => { person(g, NEIGH.x, NEIGH.y, '#8e5aa8', { scarf: true }); R(g, NEIGH.x + 9, NEIGH.y - 6, 9, 6, '#c9a46a'); R(g, NEIGH.x + 10, NEIGH.y - 9, 7, 3, '#f4cf4d'); }]);
-  if (!s.inBoat) list.push([s.p.y, () => person(g, s.p.x, s.p.y, '#2f4858', { walk: s.p.walk, scarf: true })]);
-  list.sort((a, b) => a[0] - b[0]).forEach(e => e[1]());
-  const tg = showTarget && target();
-  if (tg) { // viền sáng ô sắp làm
-    let box = null;
-    if (tg.i !== undefined && tg.type !== 'seller') box = [PLOTS[tg.i].x - 16, PLOTS[tg.i].y - 17, 32, 34];
-    else if (tg.type === 'seller') box = [SELLERS[tg.i].x - 32, SELLERS[tg.i].y - 14, 66, 28];
-    else if (tg.type === 'board') box = [DOCK.x - 13, 276, 26, 30];
-    else if (tg.type === 'leave') box = [DOCK.x - 13, 276, 26, 30];
-    else if (tg.type === 'sleep') box = [70, 146, 24, 30];
-    else box = [NEIGH.x - 12, NEIGH.y - 28, 24, 32];
-    const col = Math.sin(t * 7) > 0 ? '#fff7c0' : '#ffd45a', [x, y, w, h] = box, L = 7;
-    for (const [px, py, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) { R(g, sx > 0 ? px : px - L, sy > 0 ? py : py - 2, L, 2, col); R(g, sx > 0 ? px : px - 2, sy > 0 ? py : py - L, 2, L, col); }
-  }
-  for (const f of s.floats) if (f.icon) item(g, f.icon, f.x, f.y - f.t * 22);
-  g.restore();
-  const h = s.hour; // ánh sáng trong ngày
-  const tint = h < 8 ? `rgba(255,170,110,${(8 - h) * 0.09})` : h > 18 ? `rgba(30,40,110,${Math.min(0.5, 0.2 + (h - 18) * 0.15)})` : h > 15 ? `rgba(255,130,50,${(h - 15) * 0.07})` : null;
-  if (tint) R(g, 0, 0, VW, VH, tint);
-  ctx.imageSmoothingEnabled = false; ctx.drawImage(buf, 0, 0, W, H);
-}
-function panel(x, y, w, h, a = 0.9) {
-  ctx.fillStyle = `rgba(46,28,18,${a})`; ctx.fillRect(x, y, w, h);
-  ctx.strokeStyle = '#d8b36a'; ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
-}
-function icon(id, x, y, k = 3) { // a pixel item drawn on the HUD
-  g.clearRect(0, 0, 32, 32); item(g, id, 16, 18);
-  ctx.imageSmoothingEnabled = false; ctx.drawImage(buf, 4, 6, 24, 24, x - 12 * k, y - 12 * k, 24 * k, 24 * k);
+  ctx.drawImage(ground, 0, 0, W, H);
+  for (let i = 0; i < 26; i++) { const x = (hash(i, 4) * W + t * 14) % W, y = 545 + hash(i, 5) * 170; stroke(ctx, [[x, y], [x + 14, y - 4], [x + 28, y]], 'rgba(255,255,255,.45)', 3); }
+  barn(ctx, BARN.x, BARN.y); pen(ctx, PEN.x, PEN.y, t); kitchen(ctx, KITCHEN.x, KITCHEN.y, t, s.cook.t > 0);
+  s.plots.forEach((p, i) => {
+    const at = PLOTS[i];
+    if (!p.open) { tile(ctx, at, 'rgba(90,150,50,.55)', '#5f9a3a'); item(ctx, 'khoa', at.x - 16, at.y - 2, 0.7); label(`${nextPlotCost()}`, at.x + 16, at.y, 17, '#ffe27a'); return; }
+    tile(ctx, at, p.wet ? '#7a4a2c' : '#b9783f', '#8a5228');
+    for (const k of [-0.45, 0, 0.45]) stroke(ctx, [[at.x - TW * 0.42 + k * TW * 0.5, at.y + k * TH * 0.7 + 10], [at.x + TW * 0.28 + k * TW * 0.5, at.y + k * TH * 0.7 - 14]], p.wet ? '#5f3820' : '#a0622f', 4);
+    if (p.crop) crop(ctx, p.crop, at.x, at.y + 6, Math.min(1, p.g / dur(p.crop)), t + i);
+  });
+  if (s.key || s.hover >= 0) { const at = PLOTS[s.key ? s.cur : s.hover]; if (at) tile(ctx, at, 'rgba(255,255,255,.18)', '#fff7b0'); }
+  if (s.duck.t === 0) bubble(PEN.x, PEN.y - 82, 'trung', t); else if (s.duck.t > 0) bar(PEN.x, PEN.y - 72, 1 - s.duck.t / tune.time_egg, Math.ceil(s.duck.t)); else if (s.level >= LV.duck && s.inv.lua >= 2) bubble(PEN.x, PEN.y - 82, 'lua', t);
+  if (s.cook.t === 0) bubble(KITCHEN.x, KITCHEN.y - 140, 'banh', t); else if (s.cook.t > 0) bar(KITCHEN.x, KITCHEN.y - 128, 1 - s.cook.t / tune.time_banh, Math.ceil(s.cook.t));
+  for (const [lv, p, dy] of [[LV.duck, PEN, 0], [LV.banh, KITCHEN, -50]]) if (s.level < lv) { item(ctx, 'khoa', p.x, p.y + dy - 8); label(`Cấp ${lv}`, p.x, p.y + dy + 24, 20); }
+  s.orders.forEach((slot, i) => {
+    const b = BUYERS[i];
+    if (!slot.o) { label(`Ghe mới tới sau ${Math.ceil(slot.wait)}s`, b.x, 640, 17); return; }
+    const dx = slot.leave ? slot.leave * slot.leave * 420 : -(slot.come || 0) * 260, y = 626 + Math.sin(t * 2 + i) * 3;
+    orderBoat(ctx, b, b.x + dx, y, slot.o.lines.map(l => l.id));
+    if (slot.leave) return;
+    label(b.name, b.x + dx, y + 52, 19);
+    if (canDeliver(slot.o)) { const k = 1 + Math.sin(t * 6) * 0.06; box(ctx, b.x - 66 * k, y - 118, 132 * k, 34, 17, '#6fc53f'); label('Giao được!', b.x, y - 101, 18); }
+  });
+  marketBoat(ctx, MARKET.x, MARKET.y + Math.sin(t * 1.7) * 3); label('Chợ nổi', MARKET.x, MARKET.y + 52, 21, '#ffe27a');
+  label('Kho', BARN.x, BARN.y + 20, 19); label(`${store()}/${s.barn}`, BARN.x, BARN.y + 42, 16, store() >= s.barn ? '#ffb0a0' : '#fff');
 }
 function goalLine() {
   const s = state;
-  if (s.inBoat) return s.cargo ? 'Ra chợ nổi, coi giá từng ghe rồi bán lúa' : s.money >= tune.seed_cost ? 'Sắm đồ ở Ghe Tạp Hóa, rồi chèo về' : 'Chèo về bến nhà';
-  if (s.plots.some(p => p.open && p.g >= tune.grow_days)) return 'Gặt lúa chín';
-  if (s.plots.some(p => p.open && p.g < 0) && s.seeds) return 'Gieo giống vào ô trống';
-  if (s.plots.some(p => p.g >= 0 && p.g < tune.grow_days && !p.wet)) return 'Tát nước cho lúa';
-  if (s.rice && s.hour < tune.market_close - 2) return 'Xuống ghe đi chợ nổi';
-  return 'Vào cửa nhà đi ngủ để lúa lớn';
+  if (s.plots.some((p, i) => plotAction(i) === 'harvest')) return 'Gặt lúa chín';
+  if (s.orders.some(x => x.o && !x.leave && canDeliver(x.o))) return 'Bấm vào ghe để giao hàng';
+  if (s.duck.t === 0) return 'Nhặt trứng vịt'; if (s.cook.t === 0) return 'Lấy bánh tét ra lò';
+  if (s.plots.some((p, i) => plotAction(i) === 'sow')) return 'Bấm ô đất trống để gieo giống';
+  if (TET.some(t => !s.tet[t.id] && s.coins >= t.cost)) return 'Đủ tiền sắm một món Tết rồi!';
+  if (s.plots.some((p, i) => plotAction(i) === 'water')) return 'Tưới nước cho cây mau lớn';
+  return 'Coi ghe cần gì để trồng cho đúng';
 }
-function hud(icons) {
+function hud() {
   const s = state;
-  const hh = Math.floor(s.hour), mm = Math.floor((s.hour % 1) * 6) * 10;
-  panel(12, 12, 360, 118);
-  text(`Ngày ${s.day}  ·  ${hh}:${String(mm).padStart(2, '0')}`, 28, 36, 24, '#fff6dc', 'left');
-  text(`${s.money}k`, 354, 36, 28, '#ffe27a', 'right');
-  text(`Lúa ở nhà ${s.rice}  ·  Trên ghe ${s.cargo}/${tune.boat_cap}  ·  Giống ${s.seeds}`, 28, 72, 18, '#fff6dc', 'left');
-  text(s.hour < tune.market_close ? `Chợ tan lúc ${tune.market_close}:00` : 'Chợ đã tan', 28, 104, 18, s.hour < tune.market_close ? '#bfe3ff' : '#ffb3a0', 'left');
-  text(`Hôm nay: +${s.earned}k  -${s.spent}k`, 354, 104, 18, '#cfe8b0', 'right');
-  panel(W - 292, 12, 280, 178);
-  const left = tune.goal_days - s.day + 1;
-  text(left > 0 ? `Sắm Tết: còn ${left} ngày` : 'Sắm Tết: trễ hẹn, cứ làm tiếp', W - 152, 36, 20, '#ffcf8a');
-  TET.forEach((t, i) => {
-    const y = 72 + i * 30, got = s.tet[t.id];
-    ctx.strokeStyle = '#d8b36a'; ctx.lineWidth = 2; ctx.strokeRect(W - 276, y - 8, 16, 16);
-    if (got) { ctx.strokeStyle = '#9be36a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(W - 274, y); ctx.lineTo(W - 269, y + 5); ctx.lineTo(W - 259, y - 7); ctx.stroke(); }
-    text(t.name, W - 248, y, 18, got ? '#9be36a' : '#fff6dc', 'left'); text(got ? 'xong' : `${t.cost}k`, W - 28, y, 18, got ? '#9be36a' : '#ffe27a', 'right');
-  });
-  panel(W / 2 - 250, 12, 500, 40, 0.82); text(`Việc kế: ${goalLine()}`, W / 2, 33, 19, '#fff6dc');
+  ell(ctx, 46, 46, 32, 32, '#ffc928', 4); label(`${s.level}`, 46, 47, 30);
+  const a = need(s.level), b = need(s.level + 1); box(ctx, 76, 32, 190, 28, 14, '#5a3b22'); box(ctx, 80, 36, Math.max(14, 182 * (s.xp - a) / (b - a)), 20, 10, '#57b8f0', 0); label(`${s.xp - a}/${b - a}`, 171, 47, 16);
+  box(ctx, W - 210, 22, 190, 46, 23, '#5a3b22'); item(ctx, 'xu', W - 186, 45); label(`${s.coins}`, W - 40, 46, 27, '#ffe27a', 'right');
+  button(W - 388, 22, 160, 46, `Sắm Tết ${TET.filter(t => s.tet[t.id]).length}/4`, () => { s.panel = 'tet'; }, true, '#e0553c');
+  button(W - 522, 22, 118, 46, muted ? 'Mở tiếng' : 'Tắt tiếng', () => setMuted(!muted), true, '#4f9ad0', 18);
+  box(ctx, 300, 22, 450, 46, 23, 'rgba(90,59,34,.85)', 3); label(`Việc kế: ${goalLine()}`, 525, 46, 20);
+  if (s.toast) { ctx.font = `700 20px ${FONT}`; const w = ctx.measureText(s.toast.s).width + 50; box(ctx, 525 - w / 2, 80, w, 40, 20, '#fff1d0'); ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(s.toast.s, 525, 101); }
 }
-function overlay(cam) {
+function txt(str, x, y, size, col = INK, align = 'center') { ctx.font = `600 ${size}px ${FONT}`; ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(str, x, y); }
+function panelBase(x, y, w, h, title) {
+  ctx.fillStyle = 'rgba(30,20,10,.35)'; ctx.fillRect(0, 0, W, H); buttons = []; card(x, y, w, h); buttons.push({ x, y, w, h, run() {} });
+  label(title, x + w / 2, y + 32, 30, '#ffe27a'); button(x + w - 56, y + 12, 42, 42, 'X', () => { state.panel = null; }, true, '#e0553c');
+}
+function drawPanel() {
+  const s = state, p = s.panel;
+  if (p.order !== undefined) {
+    const slot = s.orders[p.order], o = slot.o; if (!o) { s.panel = null; return; }
+    panelBase(390, 190, 500, 340, `Đơn của ${BUYERS[p.order].name}`);
+    o.lines.forEach((l, i) => { const y = 280 + i * 62; item(ctx, l.id, 450, y); txt(ITEMS[l.id].name, 490, y, 22, INK, 'left'); txt(`${s.inv[l.id]} / ${l.n}`, 830, y, 24, s.inv[l.id] >= l.n ? '#2f7d1f' : '#b8321f', 'right'); });
+    item(ctx, 'xu', 540, 418, 0.8); txt(`${o.pay} xu`, 562, 418, 22, INK, 'left'); txt(`${o.xp} kinh nghiệm`, 760, 418, 22);
+    button(420, 450, 260, 52, 'Giao hàng', () => deliver(p.order), canDeliver(o));
+    button(700, 450, 160, 52, 'Bỏ đơn', () => { slot.o = null; slot.wait = tune.order_wait * 2; s.panel = null; }, true, '#c98a3a');
+  } else if (p === 'market' || p === 'barn') {
+    const m = p === 'market', ids = unlocked();
+    panelBase(330, 140, 620, 130 + ids.length * 58 + (m ? 0 : 60), m ? 'Chợ nổi: bán hàng' : `Kho ${store()}/${s.barn}`);
+    ids.forEach((id, i) => {
+      const y = 225 + i * 58; item(ctx, id, 385, y); txt(ITEMS[id].name, 420, y, 21, INK, 'left'); txt(`có ${s.inv[id]}`, 620, y, 21);
+      if (m) { const d = s.prices[id] - ITEMS[id].base; txt(`${s.prices[id]} xu ${d > 0 ? '▲' : d < 0 ? '▼' : ''}`, 700, y, 21, d > 0 ? '#2f7d1f' : d < 0 ? '#b8321f' : INK); button(755, y - 22, 80, 42, 'Bán 1', () => sell(id, 1), s.inv[id] > 0); button(845, y - 22, 90, 42, 'Bán hết', () => sell(id, 999), s.inv[id] > 0, '#e0913a', 18); }
+    });
+    const y = 205 + ids.length * 58;
+    if (m) txt(`Giá mới sau ${Math.ceil(s.priceT)} giây · đơn của ghe trả cao hơn chợ`, 640, y + 25, 18);
+    else button(480, y + 10, 320, 50, `Nới kho +${tune.barn_step} (${tune.barn_cost} xu)`, () => { if (s.coins < tune.barn_cost) return sfx.no(); s.coins -= tune.barn_cost; s.barn += tune.barn_step; sfx.coin(); }, s.coins >= tune.barn_cost);
+  } else if (p === 'tet') {
+    panelBase(330, 150, 620, 390, 'Sắm Tết cho cả nhà');
+    TET.forEach((t, i) => { const y = 245 + i * 70, got = s.tet[t.id]; item(ctx, t.id, 390, y, 1.2); txt(t.name, 440, y, 24, INK, 'left'); button(730, y - 24, 180, 48, got ? 'Đã sắm' : `${t.cost} xu`, () => buyTet(t), !got && s.coins >= t.cost); });
+  }
+}
+function drawTray() {
+  const s = state, at = PLOTS[s.tray], ids = Object.keys(CROPS), w = ids.length * 96 + 16;
+  const x = Math.max(10, Math.min(W - w - 10, at.x - w / 2)), y = at.y - 190;
+  card(x, y, w, 122); buttons.push({ x, y, w, h: 122, run() {} });
+  ids.forEach((id, i) => {
+    const bx = x + 8 + i * 96, c = CROPS[id], lock = s.level < c.lv;
+    box(ctx, bx + 4, y + 8, 88, 106, 14, s.seed === id && !lock ? '#c8ee9a' : '#ffe2ac', 2);
+    item(ctx, id, bx + 48, y + 42, 1.1); if (lock) item(ctx, 'khoa', bx + 70, y + 60, 0.7);
+    txt(ITEMS[id].name.replace(' lang', ''), bx + 48, y + 76, 17); txt(lock ? `cấp ${c.lv}` : `${c.cost} xu · ${dur(id)}s`, bx + 48, y + 99, 15);
+    buttons.push({ x: bx, y, w: 96, h: 122, run() { if (lock) return sfx.no(); s.seed = id; s.mode = 'sow'; sfx.tap(); } });
+  });
+}
+function playDraw(ui = true) {
   const s = state;
-  for (const f of s.floats) { const x = (f.x - cam.x) * K, y = (f.y - cam.y - 10 - f.t * 22) * K; shadowText(f.s, x, y, 24, f.col); }
-  if (s.inBoat) SELLERS.forEach((q, i) => {
-    const x = (q.x - cam.x) * K, y = (q.y - cam.y + 22) * K;
-    if (x < -100 || x > W + 100 || y > H - 60) return;
-    const label = q.kind === 'shop' ? 'Tạp hóa Tết' : s.want[i] ? `${s.prices[i]}k/giạ · mua ${s.want[i]}` : 'Đã mua đủ';
-    panel(x - 90, y - 4, 180, 30, 0.85); text(label, x, y + 12, 18, '#ffe27a');
-  });
-  else if (dist(s.p, NEIGH) < 80) shadowText('Cô Bảy', (NEIGH.x - cam.x) * K, (NEIGH.y - cam.y - 32) * K, 18, '#fff');
-}
-function shadowText(str, x, y, size, col) { text(str, x + 2, y + 2, size, '#2a1a10'); text(str, x, y, size, col); }
-function bottom() {
-  const s = state, tg = target();
-  if (tg) { panel(W / 2 - 230, H - 62, 460, 46); text(`Space: ${tg.label}`, W / 2, H - 38, 22, '#ffe27a'); }
-  s.toasts.forEach((t, i) => { const y = 152 + i * 40; panel(W / 2 - 350, y - 17, 700, 34, 0.8); text(t.s, W / 2, y, 19, '#fff6dc'); });
-}
-function playDraw(prompt = true) {
-  const cam = camera();
-  drawWorld(cam, prompt); hud(); if (prompt) { overlay(cam); bottom(); }
-}
-
-// ---- Menus: keyboard and mouse -----------------------------------------------------------
-let clickAt = null, hits = [];
-canvas.addEventListener('pointerdown', e => { const r = canvas.getBoundingClientRect(); clickAt = { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; });
-function menuUpdate(rows) {
-  const n = rows.length;
-  if (pressed('ArrowDown') || pressed('KeyS')) state.sel = (state.sel + 1) % n;
-  if (pressed('ArrowUp') || pressed('KeyW')) state.sel = (state.sel + n - 1) % n;
-  state.sel = Math.min(state.sel, n - 1);
-  if (clickAt) { const h = hits.find(h => clickAt.x > h.x && clickAt.x < h.x + h.w && clickAt.y > h.y && clickAt.y < h.y + h.h); clickAt = null; if (h && rows[h.i]) { state.sel = h.i; rows[h.i].run(); return; } }
-  if (pressed('Escape')) { scene = 'play'; return; }
-  if (actKey()) rows[state.sel].run();
-}
-function menuDraw(title, sub, rows) {
-  const h = 150 + rows.length * 42, x = W / 2 - 280, y = Math.max(8, H / 2 - h / 2 + 20);
-  panel(x, y, 560, h, 0.96);
-  text(title, W / 2, y + 34, 28, '#ffcf8a'); text(sub, W / 2, y + 72, 18, '#fff6dc');
-  hits = rows.map((r, i) => {
-    const ry = y + 96 + i * 42, on = i === state.sel;
-    if (on) { ctx.fillStyle = '#8a5a30'; ctx.fillRect(x + 24, ry, 512, 38); }
-    text(r.label, W / 2, ry + 20, 21, r.off ? '#b9a58e' : on ? '#fff' : '#f3e4c4');
-    if (r.icon) icon(r.icon, x + 60, ry + 20, 1.6);
-    return { x: x + 24, y: ry, w: 512, h: 38, i };
-  });
-  text('Mũi tên chọn · Space đồng ý · Esc đóng', W / 2, y + h - 22, 18, '#cdb892');
+  if (ui) buttons = [];
+  s.hover = ui && !s.panel ? plotAt(ptr.x, ptr.y) : -1;
+  drawFarm();
+  for (const f of s.fly) { const k = f.t * f.t * (3 - 2 * f.t); item(ctx, f.id, f.x + (f.tx - f.x) * k, f.y + (f.ty - f.y) * k - Math.sin(k * Math.PI) * 90); }
+  for (const f of s.floats) label(f.s, f.x, f.y - f.t * 40, 20, f.col);
+  if (!ui) return;
+  hud();
+  if (s.tray !== null && plotAction(s.tray) !== 'sow' && s.mode !== 'sow') s.tray = null;
+  if (s.tray !== null && s.mode !== 'sow') drawTray();
+  if (s.panel) drawPanel();
+  if (s.mode) item(ctx, s.mode === 'harvest' ? 'liem' : s.mode === 'water' ? 'nuoc' : s.seed, ptr.x + 22, ptr.y - 22, 1.2);
 }
 
 // ---- Scenes ------------------------------------------------------------------------------
+function start(cont) { if (!(cont && loadGame())) reset(); ptr.tap = false; scene = 'play'; }
 const scenes = {
   figures: {
     update(dt) { state.t += dt; },
     draw() {
-      R(g, 0, 0, VW, VH, '#8e7656');
-      person(g, 40, 60, '#2f4858', { scarf: true }); person(g, 100, 60, '#8e5aa8', { scarf: true }); myBoat(g, 180, 50, 1, 8, true, 0); weed(g, 260, 50, 0);
-      sellerBoat(g, SELLERS[0], 55, 125, 0); sellerBoat(g, SELLERS[1], 160, 125, 0); sellerBoat(g, SELLERS[2], 265, 125, 0); sellerBoat(g, SELLERS[3], 370, 125, 0);
-      ['rice', 'seed', 'mut', 'banh', 'mai', 'ao'].forEach((id, i) => item(g, id, 40 + i * 50, 175));
-      [0, 1, 2].forEach((k, i) => plotArt(g, { x: 340 + i * 34, y: 45 }, { open: true, g: [0, 1, 9][i], wet: i === 0 }, 0));
-      plotArt(g, { x: 340, y: 176 }, { open: false, g: -1 }, 0);
-      ctx.imageSmoothingEnabled = false; ctx.drawImage(buf, 0, 0, W, H);
-      const n = (s, x, y) => shadowText(s, x * K, y * K, 18, '#fff');
-      n('Bạn', 40, 70); n('Cô Bảy', 100, 70); n('Ghe của bạn', 180, 70); n('Lục bình', 260, 70); n('Gieo · lớn · chín', 374, 70);
-      SELLERS.forEach((q, i) => n(q.name, 55 + i * 105, 145));
-      ['Lúa', 'Giống', 'Mứt dừa', 'Bánh tét', 'Mai vàng', 'Áo mới'].forEach((s, i) => n(s, 40 + i * 50, 196)); n('Đất trống', 340, 200);
+      ctx.fillStyle = '#9bdc5a'; ctx.fillRect(0, 0, W, H);
+      BUYERS.forEach((b, i) => { orderBoat(ctx, b, 130 + i * 230, 180, ['lua', 'bap']); label(b.name, 130 + i * 230, 240, 18); });
+      marketBoat(ctx, 850, 180); label('Ghe chợ nổi', 850, 240, 18); duck(ctx, 1100, 170, 0, 0); label('Vịt', 1100, 240, 18);
+      Object.keys(ITEMS).forEach((id, i) => { item(ctx, id, 80 + i * 100, 320, 1.3); label(ITEMS[id].name, 80 + i * 100, 370, 16); });
+      [...TET.map(t => t.id), 'xu', 'nuoc', 'liem', 'khoa'].forEach((id, i) => item(ctx, id, 700 + i * 75, 320, 1.2));
+      Object.keys(CROPS).forEach((id, i) => { const p = { x: 150 + i * 200, y: 460 }; tile(ctx, p, '#b9783f', '#8a5228'); crop(ctx, id, p.x, p.y + 6, 1, 0); label(ITEMS[id].name, p.x, 520, 18); });
+      barn(ctx, 990, 500); kitchen(ctx, 1160, 500, 0, true); house(ctx, 180, 690); pen(ctx, 480, 630, 0); palm(ctx, 750, 690, 1.1);
     },
   },
   title: {
     update(dt) {
       state.t += dt;
-      if (pressed('KeyC') && hasSave() && loadGame()) { scene = 'play'; return; }
-      if (actKey() || clickAt) { clickAt = null; reset(); scene = 'play'; }
+      if (ptr.tap) { ptr.tap = false; const b = buttons.find(b => inside(b, ptr.x, ptr.y)); if (b) b.run(); return; }
+      if (pressed('KeyC') && hasSave()) return start(true);
+      if (pressed('Enter') || pressed('Space')) start(hasSave());
     },
     draw() {
-      drawWorld({ x: Math.round(130 + Math.sin(state.t * 0.06) * 120), y: 140 }, false);
-      panel(W / 2 - 340, 70, 680, 440, 0.93);
-      text(TITLE, W / 2, 140, 60, '#ffd45a');
-      text('Trồng lúa · chèo ghe · đi chợ nổi · sắm Tết', W / 2, 200, 24, '#ffcf8a');
-      CONTROLS.forEach((c, i) => text(c, W / 2, 265 + i * 38, 22, '#fff6dc'));
-      text(`Sắm đủ 4 món Tết trong ${tune.goal_days} ngày`, W / 2, 400, 22, '#cfe8b0');
-      text(hasSave() ? 'Enter: chơi mới     C: chơi tiếp' : 'Bấm Enter để bắt đầu', W / 2, 460, 28, '#fff');
+      buttons = []; drawFarm(); ctx.fillStyle = 'rgba(30,20,10,.3)'; ctx.fillRect(0, 0, W, H);
+      card(340, 110, 600, 470); label(TITLE, 640, 180, 58, '#ffd23f');
+      txt('Trồng trọt · nuôi vịt · giao hàng bằng ghe · sắm Tết', 640, 245, 22);
+      CONTROLS.forEach((c, i) => txt(c, 640, 300 + i * 36, 20));
+      if (hasSave()) { button(420, 430, 200, 64, 'Chơi tiếp', () => start(true), true, '#6fc53f', 26); button(660, 430, 200, 64, 'Chơi mới', () => start(false), true, '#e0913a', 26); }
+      else button(520, 430, 240, 68, 'Bắt đầu', () => start(false), true, '#6fc53f', 30);
+      txt('Game tự lưu trên máy này', 640, 540, 18);
     },
   },
   play: {
-    update(dt) {
-      clickAt = null;
-      if (pressed('KeyP') || pressed('Escape')) { scene = 'pause'; return; }
-      playUpdate(dt);
-    },
+    update(dt) { if (pressed('KeyP') || pressed('Escape')) { if (state.panel || state.tray !== null) { state.panel = null; state.tray = null; return; } scene = 'pause'; return; } playUpdate(dt); },
     draw() { playDraw(); },
   },
-  shop: {
-    update() { menuUpdate(shopRows()); },
-    draw() {
-      if (state.shop === null) return playDraw();
-      playDraw(false); const q = SELLERS[state.shop];
-      menuDraw(q.name, q.kind === 'buy' ? `Hôm nay ${state.prices[state.shop]}k một giạ · còn mua ${state.want[state.shop]} · trên ghe ${state.cargo}` : `Bạn có ${state.money}k`, shopRows());
-    },
-  },
-  talk: {
-    update() { menuUpdate(talkRows()); },
-    draw() { playDraw(false); menuDraw('Cô Bảy', state.talk, talkRows()); },
-  },
-  night: {
-    update() { if (actKey() || clickAt) { clickAt = null; scene = 'play'; if (state.day === 2) toast('Từ hôm nay có nước ròng và lục bình nhiều hơn.', 5); } },
-    draw() {
-      const m = state.summary || { day: 1, earned: 0, spent: 0, sold: 0, ripe: 0, waited: 0 };
-      playDraw(false); ctx.fillStyle = 'rgba(12,18,48,.82)'; ctx.fillRect(0, 0, W, H);
-      panel(W / 2 - 300, 110, 600, 500, 0.97);
-      text(`Hết ngày ${m.day}`, W / 2, 160, 36, '#ffd45a');
-      const lines = [`Bán được ${m.sold} giạ lúa`, `Thu vào: ${m.earned}k`, `Chi ra: ${m.spent}k`, `Còn trong túi: ${state.money}k`, `Sáng mai có ${m.ripe} ô lúa chín`];
-      if (m.waited) lines.push(`${m.waited} ô thiếu nước, lúa đứng chờ`);
-      if (m.late) lines.push(`Thức khuya, mệt: tốn ${m.fee}k thuốc dầu`);
-      if (m.gift) lines.push('Cô Bảy để trước cửa 2 bụm giống');
-      lines.push(`Đồ Tết: ${TET.filter(t => state.tet[t.id]).length}/4`);
-      lines.forEach((l, i) => text(l, W / 2, 218 + i * 36, 22, '#fff6dc'));
-      text('Đã lưu · Space: sang ngày mới', W / 2, 578, 22, '#cfe8b0');
-    },
-  },
   pause: {
-    update() { clickAt = null; if (pressed('KeyP') || pressed('Escape')) scene = 'play'; if (pressed('KeyR')) { reset(); scene = 'title'; } },
+    update() { if (ptr.tap) { ptr.tap = false; const b = buttons.find(b => inside(b, ptr.x, ptr.y)); if (b) b.run(); } if (pressed('KeyP') || pressed('Escape')) scene = 'play'; },
     draw() {
-      playDraw(false); panel(W / 2 - 300, 230, 600, 270, 0.96); text('Tạm dừng', W / 2, 275, 40, '#ffd45a');
-      CONTROLS.forEach((c, i) => text(c, W / 2, 335 + i * 34, 20, '#fff6dc'));
-      text('P: chơi tiếp     R: về màn hình đầu', W / 2, 465, 22, '#cfe8b0');
+      playDraw(false); buttons = []; ctx.fillStyle = 'rgba(30,20,10,.45)'; ctx.fillRect(0, 0, W, H); card(440, 220, 400, 280); label('Tạm dừng', 640, 270, 38, '#ffd23f');
+      button(520, 320, 240, 60, 'Chơi tiếp', () => { scene = 'play'; }, true, '#6fc53f', 26); button(520, 400, 240, 60, 'Về màn đầu', () => { saveGame(); scene = 'title'; }, true, '#e0913a', 26);
     },
   },
   results: {
-    update() { if (pressed('Enter')) { reset(); scene = 'play'; } clickAt = null; },
+    update() { if (ptr.tap) { ptr.tap = false; const b = buttons.find(b => inside(b, ptr.x, ptr.y)); if (b) b.run(); } if (pressed('Enter')) scene = 'play'; },
     draw() {
-      drawWorld(camera(), false); panel(W / 2 - 340, 150, 680, 400, 0.95);
-      text('Chúc mừng năm mới!', W / 2, 215, 48, '#ffd45a'); text(state.gained, W / 2, 280, 28, '#fff6dc');
-      TET.forEach((t, i) => { icon(t.id, W / 2 - 210 + i * 140, 355, 3); text(t.name, W / 2 - 210 + i * 140, 410, 18, '#ffcf8a'); });
-      text(`Tổng tiền bán lúa: ${state.total}k · Rớt sông: ${state.lost} giạ`, W / 2, 462, 22, '#cfe8b0');
-      text('Enter: chơi lại từ đầu', W / 2, 515, 26, '#fff');
+      playDraw(false); buttons = []; ctx.fillStyle = 'rgba(30,20,10,.45)'; ctx.fillRect(0, 0, W, H); card(340, 160, 600, 400);
+      label('Chúc mừng năm mới!', 640, 225, 46, '#ffd23f'); txt(state.gained, 640, 290, 28);
+      TET.forEach((t, i) => { item(ctx, t.id, 430 + i * 140, 365, 1.6); txt(t.name, 430 + i * 140, 420, 17); });
+      button(500, 470, 280, 60, 'Làm ruộng tiếp', () => { scene = 'play'; }, true, '#6fc53f', 26);
     },
   },
 };
