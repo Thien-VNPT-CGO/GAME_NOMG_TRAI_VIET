@@ -350,17 +350,17 @@ function buyTet(t) {
 }
 
 // ---- Pointer and buttons ----------------------------------------------------------------
-const ptr = { x: 0, y: 0, down: false, tap: false };
+const ptr = { x: 0, y: 0, down: false, tap: false, sx: 0, sy: 0, trail: [] }; // trail: every point since the last step
 let buttons = []; // filled by the draw, read by the next step
 function at(e) { const r = canvas.getBoundingClientRect(); ptr.x = (e.clientX - r.left) / r.width * W; ptr.y = (e.clientY - r.top) / r.height * H; }
-canvas.addEventListener('pointerdown', e => { at(e); ptr.down = true; ptr.tap = true; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener('pointermove', at);
+canvas.addEventListener('pointerdown', e => { at(e); ptr.down = true; ptr.tap = true; ptr.sx = ptr.x; ptr.sy = ptr.y; ptr.trail = [[ptr.x, ptr.y]]; try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ } });
+canvas.addEventListener('pointermove', e => { at(e); if (ptr.down) ptr.trail.push([ptr.x, ptr.y]); });
 addEventListener('pointerup', () => { ptr.down = false; });
 addEventListener('pointercancel', () => { ptr.down = false; });
 const inside = (b, x, y) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
 const plotAt = (x, y) => PLOTS.findIndex(p => Math.abs(x - p.x) / TW + Math.abs(y - p.y) / TH <= 1);
 function tapWorld() {
-  const s = state, { x, y } = ptr;
+  const s = state, x = ptr.sx, y = ptr.sy; // where the press began, not where a fast drag is now
   for (let i = buttons.length - 1; i >= 0; i--) if (inside(buttons[i], x, y)) { buttons[i].run(); return; }
   if (s.panel) { s.panel = null; return; }
   const i = plotAt(x, y);
@@ -390,7 +390,16 @@ function playUpdate(dt) {
   });
   const tapped = ptr.tap;
   if (ptr.tap) { ptr.tap = false; s.key = false; s.mode = null; tapWorld(); }
-  if ((ptr.down || tapped) && s.mode && !(tapped && s.mode === 'sow' && s.tray !== null && plotAt(ptr.x, ptr.y) < 0)) { const i = plotAt(ptr.x, ptr.y); if (i >= 0) { if (s.mode === 'harvest') harvest(i); else if (s.mode === 'water') water(i); else sow(i, s.seed); } }
+  if (s.mode) { // walk the whole drag, so a fast swipe skips no plot
+    let prev = ptr.last || ptr.trail[0];
+    for (const q of ptr.trail) {
+      const n = Math.max(1, Math.ceil(Math.hypot(q[0] - prev[0], q[1] - prev[1]) / 12));
+      for (let k = 0; k <= n; k++) { const i = plotAt(prev[0] + (q[0] - prev[0]) * k / n, prev[1] + (q[1] - prev[1]) * k / n); if (i >= 0) { if (s.mode === 'harvest') harvest(i); else if (s.mode === 'water') water(i); else sow(i, s.seed); } }
+      prev = q;
+    }
+  }
+  ptr.last = ptr.down && ptr.trail.length ? ptr.trail[ptr.trail.length - 1] : ptr.down ? ptr.last : null;
+  ptr.trail = [];
   if (!ptr.down) { if (s.mode === 'sow') { s.tray = s.plots.some((p, i) => plotAction(i) === 'sow') ? s.tray : null; } s.mode = null; }
   // keyboard: arrows choose a plot, Space does its job, digits open things
   const move = (d) => { s.key = true; s.cur = (s.cur + d + PLOTS.length) % PLOTS.length; };
