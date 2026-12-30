@@ -1,0 +1,699 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: vòng trồng, gặt, chèo ghe, bán có khiến người chơi muốn làm thêm một ngày nữa không? -->
+<!-- Date: 2026-12-30 -->
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ghe Lúa Miền Tây</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script>
+'use strict';
+// The one-shot's starter: only what the checks read. Keep the fixed step, the clock hook,
+// window.game and the play and figures scenes. Everything else is the game's own: replace
+// what is marked "the game", and draw every figure in the brief's look, in 2D or with three.js.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+const W = 1280, H = 720;        // logical size; a pixel look lowers it and sets PIXEL
+const PIXEL = false;            // pixel looks: whole-number scale, no smoothing
+const FONT = '"Segoe UI", Tahoma, sans-serif';      // the brief's look picks the type
+const TITLE = 'Ghe Lúa Miền Tây';
+const CONTROLS = ['Mũi tên / WASD: đi và chèo ghe', 'Space / E: gieo, tát nước, gặt, nói chuyện, mua bán', 'P: tạm dừng    M: tắt tiếng']; // shown on the title screen
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap'; // a headless shot or check: 3D draws cheap; players never see it
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = []; // window.game.events: anything the game wants a run to see
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function fit() { // fills the window at any size and pixel ratio
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = PIXEL ? Math.max(1, Math.floor(k)) : k;
+  const r = PIXEL ? 1 : s * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * s) + 'px'; canvas.style.height = Math.round(H * s) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * s) / 2)) + 'px';
+  canvas.style.imageRendering = PIXEL ? 'pixelated' : 'auto';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = !PIXEL;
+}
+addEventListener('resize', fit); fit();
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center') {
+  ctx.fillStyle = c; ctx.font = `${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+
+// ---- Input: keys by position (event.code), OS key repeat ignored ------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code); // true for one step after the key goes down
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('pointerdown', () => startAudio());
+addEventListener('blur', () => down.clear());
+
+// ---- Audio: started on first input, mute on M --------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted)); // the tweak panel (an add-on), when added, moved a value: the volume follows
+function tone(freq, dur, type = 'square', vol = 0.3) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+
+// ---- World -------------------------------------------------------------------------------
+const VW = 427, VH = 240, WW = 1500, WH = 480, K = W / VW; // pixel world, 3x on the 1280x720 canvas
+const buf = document.createElement('canvas'); buf.width = VW; buf.height = VH;
+const g = buf.getContext('2d');
+const smooth = v => { v = Math.max(0, Math.min(1, v)); return v * v * (3 - 2 * v); };
+const riverY = x => {
+  const bend = x < 460 ? 330 : 330 + Math.sin((x - 460) / 150) * 55 * smooth((x - 460) / 150);
+  const k = smooth((x - 1020) / 140);
+  return bend * (1 - k) + 318 * k;
+};
+const riverH = x => 40 + 78 * smooth((x - 1070) / 130);
+const DOCK = { x: 320, y: 284 }, MOOR = { x: 320, y: 312 }, DOOR = { x: 82, y: 192 };
+const PLOTS = [];
+for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) PLOTS.push({ x: 168 + c * 32, y: 190 + r * 34 });
+const SELLERS = [
+  { name: 'Ghe Chú Tư', x: 1205, y: 272, kind: 'buy', shirt: '#3f6fb0', hull: '#7a4a2a', want: 5, bias: -1 },
+  { name: 'Ghe Dì Năm', x: 1300, y: 372, kind: 'buy', shirt: '#b0487a', hull: '#8a3f2a', want: 7, bias: 0 },
+  { name: 'Ghe Bác Sáu', x: 1430, y: 292, kind: 'buy', shirt: '#4f8a4a', hull: '#5f4630', want: 4, bias: 3 },
+  { name: 'Ghe Tạp Hóa Tết', x: 1345, y: 250, kind: 'shop', shirt: '#c0392b', hull: '#9a5a22', want: 0, bias: 0 },
+];
+const TET = [
+  { id: 'mut', name: 'Mứt dừa', cost: 60 }, { id: 'banh', name: 'Bánh tét', cost: 80 },
+  { id: 'mai', name: 'Chậu mai vàng', cost: 120 }, { id: 'ao', name: 'Áo mới cho má', cost: 140 },
+];
+const SAVE = 'ghe-lua-mien-tay-save';
+const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
+function R(c, x, y, w, h, col) { c.fillStyle = col; c.fillRect(Math.round(x), Math.round(y), w, h); }
+function oval(c, cx, cy, rx, ry, col) { for (let y = -ry; y <= ry; y++) { const w = Math.round(rx * Math.sqrt(1 - (y * y) / (ry * ry + 0.5))); R(c, cx - w, cy + y, w * 2 + 1, 1, col); } }
+
+// ---- Art: every figure drawn pixel by pixel ----------------------------------------------
+function person(c, x, y, shirt, o = {}) { // x,y = feet
+  x = Math.round(x); y = Math.round(y);
+  const s = o.walk ? (Math.floor(o.walk * 8) % 2) : 0;
+  if (!o.sit) { oval(c, x, y, 6, 2, 'rgba(20,30,40,.25)'); R(c, x - 4, y - 5, 3, 5 - s, '#2b2b3a'); R(c, x + 1, y - 5, 3, 4 + s, '#2b2b3a'); }
+  R(c, x - 5, y - 13, 10, 9, shirt); R(c, x - 5, y - 6, 10, 2, 'rgba(20,20,60,.25)');
+  R(c, x - 7, y - 12, 2, 6, shirt); R(c, x + 5, y - 12, 2, 6, shirt); R(c, x - 7, y - 6, 2, 2, '#d99a6c'); R(c, x + 5, y - 6, 2, 2, '#d99a6c');
+  if (o.scarf) { R(c, x - 4, y - 13, 8, 1, '#d9d4cc'); for (let i = 0; i < 6; i++) R(c, x + 1 + (i > 2 ? 1 : 0), y - 12 + i, 2, 1, i % 2 ? '#eeeae2' : '#3a3a44'); }
+  R(c, x - 4, y - 19, 8, 6, '#e8ab7c'); R(c, x - 2, y - 17, 1, 2, '#3a241c'); R(c, x + 2, y - 17, 1, 2, '#3a241c'); R(c, x - 4, y - 19, 1, 4, '#2a1a14'); R(c, x + 3, y - 19, 1, 4, '#2a1a14');
+  // nón lá: a cone
+  for (let i = 0; i < 6; i++) R(c, x - 2 - i * 1.6, y - 25 + i, 5 + i * 3, 1, i === 5 ? '#b08a4a' : i % 2 ? '#e9cf8e' : '#f6e2a8');
+}
+function item(c, id, x, y) { // 14x14 icon centred on x,y
+  x = Math.round(x); y = Math.round(y);
+  if (id === 'rice') { for (let i = -2; i <= 2; i++) { R(c, x + i * 2, y - 6 + Math.abs(i), 2, 5, '#f4cf4d'); R(c, x + i, y - 1, 1, 7, '#c79a2e'); } R(c, x - 3, y + 1, 7, 2, '#b5452f'); }
+  else if (id === 'seed') { R(c, x - 5, y - 3, 10, 9, '#c9a46a'); R(c, x - 3, y - 5, 6, 2, '#a07c48'); R(c, x - 2, y, 2, 2, '#f4cf4d'); R(c, x + 1, y + 2, 2, 2, '#f4cf4d'); }
+  else if (id === 'mut') { R(c, x - 6, y - 1, 12, 7, '#c0392b'); R(c, x - 5, y - 4, 10, 3, '#fff6e8'); R(c, x - 3, y - 6, 3, 2, '#f7a8c0'); R(c, x + 1, y - 6, 3, 2, '#bfe39a'); R(c, x - 6, y + 2, 12, 1, '#ffd45a'); }
+  else if (id === 'banh') { R(c, x - 7, y - 4, 14, 8, '#3f7a3a'); R(c, x - 7, y - 4, 14, 2, '#5c9c4a'); for (const i of [-4, 0, 4]) R(c, x + i, y - 4, 1, 8, '#e9dfb0'); }
+  else if (id === 'mai') { R(c, x - 4, y + 2, 8, 5, '#8c4a32'); R(c, x, y - 4, 1, 6, '#5a3a22'); for (const [a, b] of [[-5, -5], [-1, -8], [3, -5], [-3, -1], [4, -1]]) { R(c, x + a, y + b, 3, 3, '#ffd21f'); R(c, x + a + 1, y + b + 1, 1, 1, '#e07b00'); } }
+  else if (id === 'ao') { R(c, x - 4, y - 5, 8, 12, '#d94e8a'); R(c, x - 7, y - 5, 3, 6, '#d94e8a'); R(c, x + 4, y - 5, 3, 6, '#d94e8a'); R(c, x - 1, y - 5, 2, 3, '#ffe0ec'); R(c, x, y - 1, 1, 6, '#ffd45a'); }
+}
+function hull(c, x, y, col, len) { // boat seen from above, pointed both ends
+  const half = len / 2;
+  for (let i = -half; i <= half; i++) {
+    const t = Math.abs(i / half), w = Math.round(9 * Math.sqrt(Math.max(0, 1 - t * t * t)));
+    R(c, x + i, y - w + 4, 1, w * 2, 'rgba(15,30,45,.28)');
+    R(c, x + i, y - w, 1, w * 2 + 1, col); R(c, x + i, y - w, 1, 2, '#c08a52'); R(c, x + i, y + w - 1, 1, 2, '#3f2616');
+    if (w > 4) R(c, x + i, y - w + 3, 1, w * 2 - 5, i % 7 === 0 ? '#5a3720' : '#8f5c34');
+  }
+}
+function beo(c, x, y, goods) { // cây bẹo: the pole that shows what a boat trades
+  R(c, x, y - 36, 2, 38, '#d8b36a'); R(c, x, y - 36, 1, 38, '#f0d596');
+  goods.forEach((id, i) => { R(c, x + 2, y - 33 + i * 13, 6, 1, '#6b4a2a'); item(c, id, x + 9, y - 27 + i * 13); });
+}
+function sellerBoat(c, s, x, y, t) {
+  const bob = Math.round(Math.sin(t * 2 + s.x) * 1);
+  hull(c, x, y + bob, s.hull, 58);
+  R(c, x - 22, y - 8 + bob, 14, 13, '#3d6b58'); R(c, x - 23, y - 10 + bob, 16, 3, '#72a58a'); for (let i = 0; i < 3; i++) R(c, x - 21 + i * 4, y - 7 + bob, 1, 11, '#5f8f78');
+  person(c, x + 1, y + 5 + bob, s.shirt, { sit: true, scarf: true });
+  if (s.kind === 'buy') { item(c, 'rice', x + 15, y + bob); beo(c, x + 24, y - 1 + bob, ['rice']); }
+  else { item(c, 'banh', x + 12, y + 2 + bob); item(c, 'mut', x + 22, y - 1 + bob); beo(c, x + 27, y - 1 + bob, ['mai', 'seed']); }
+}
+function myBoat(c, x, y, dir, cargo, rider, t) {
+  hull(c, x, y, '#6b4126', 48);
+  const n = Math.min(12, Math.ceil(cargo / 2));
+  for (let i = 0; i < n; i++) item(c, 'rice', x - dir * 14 + (i % 3) * 5 - 5, y + 2 - Math.floor(i / 3) * 3);
+  if (rider) {
+    const sw = Math.sin(t * 6) * 4;
+    person(c, x + dir * 8, y + 4, '#2f4858', { sit: true, scarf: true });
+    for (let i = 0; i < 14; i++) R(c, x + dir * (13 - i * 0.2) + dir * (sw * i / 14), y - 8 + i, 2, 1, '#d8b36a');
+    R(c, x + dir * 10 + dir * sw, y + 6, 4, 4, '#c79a58');
+  }
+}
+function weed(c, x, y, t) {
+  x = Math.round(x); y = Math.round(y + Math.sin(t * 2 + x * 0.1));
+  oval(c, x, y + 2, 9, 4, 'rgba(15,40,50,.3)');
+  for (const [a, b] of [[-6, 0], [5, 1], [0, -3], [-1, 3]]) { oval(c, x + a, y + b, 4, 2, '#4f9a44'); R(c, x + a - 2, y + b - 1, 3, 1, '#8fcf66'); }
+  R(c, x, y - 8, 1, 6, '#3f7a3a'); R(c, x - 2, y - 10, 5, 3, '#b79be8'); R(c, x, y - 11, 1, 2, '#e8dcff'); R(c, x, y - 9, 1, 1, '#ffd45a');
+}
+function plotArt(c, p, pl, t) {
+  if (!pl.open) {
+    R(c, p.x - 14, p.y - 15, 28, 30, 'rgba(60,90,40,.45)');
+    for (let i = 0; i < 6; i++) R(c, p.x - 11 + hash(i, p.x) * 22, p.y - 10 + hash(p.y, i) * 20, 2, 4, '#4f8a3c');
+    R(c, p.x - 1, p.y - 4, 2, 10, '#6b4a2a'); R(c, p.x - 7, p.y - 9, 14, 8, '#d8b36a'); R(c, p.x - 1, p.y - 7, 2, 4, '#6b4a2a'); R(c, p.x - 3, p.y - 6, 6, 2, '#6b4a2a'); return;
+  }
+  R(c, p.x - 15, p.y - 16, 30, 32, '#8a6a3e'); R(c, p.x - 13, p.y - 14, 26, 28, pl.wet ? '#4c3a2a' : '#a87c4c');
+  for (let j = 0; j < 4; j++) R(c, p.x - 12, p.y - 10 + j * 7, 24, 1, pl.wet ? '#6f8f99' : '#8f6638');
+  if (pl.g < 0) return;
+  const ripe = pl.g >= tune.grow_days, f = ripe ? 1 : (pl.g + 0.4) / (tune.grow_days + 0.4);
+  for (let j = 0; j < 3; j++) for (let i = 0; i < 4; i++) {
+    const x = p.x - 10 + i * 6 + (j % 2) * 2, y = p.y - 5 + j * 8, h = Math.round(3 + f * 10), sw = Math.round(Math.sin(t * 2 + i + j) * f);
+    R(c, x, y - h + 3, 1, h, ripe ? '#c79a2e' : '#4f9a3c'); R(c, x - 2 + sw, y - h + 5, 2, 1, ripe ? '#e6bc45' : '#7cc254'); R(c, x + 1 + sw, y - h + 4, 2, 1, ripe ? '#e6bc45' : '#7cc254');
+    if (ripe) { R(c, x + sw - 1, y - h, 3, 4, '#f7d65a'); R(c, x + sw + 1, y - h + 2, 2, 3, '#e0ac30'); }
+  }
+}
+function palm(c, x, y, s) {
+  oval(c, x + 3, y, 9, 3, 'rgba(20,40,20,.25)');
+  for (let i = 0; i < s; i++) R(c, x + Math.sin(i / s * 1.6) * 6, y - i, 3, 1, i % 4 ? '#8a6a45' : '#6b4f30');
+  const tx = x + 7, ty = y - s;
+  for (const [dx, dy] of [[-1, 0.2], [1, 0.1], [-0.7, -0.7], [0.7, -0.6], [-0.4, 0.7], [0.5, 0.7]]) for (let i = 0; i < 17; i++) {
+    const px = tx + dx * i, py = ty + dy * i + i * i / 30; R(c, px, py, 3, 2, i % 3 ? '#3f8f45' : '#66b552'); R(c, px, py + 2, 1, 2, '#2f6f3a');
+  }
+  R(c, tx - 2, ty, 4, 4, '#7a5a2a'); R(c, tx + 2, ty + 1, 4, 4, '#9a7a3a');
+}
+function house(c) {
+  oval(c, 82, 184, 52, 7, 'rgba(20,30,20,.25)');
+  for (const x of [40, 62, 100, 120]) R(c, x, 170, 4, 16, '#5a3a22');
+  R(c, 36, 134, 92, 40, '#b07a46'); for (let x = 40; x < 128; x += 7) R(c, x, 134, 1, 40, '#8f5f34');
+  for (let i = 0; i < 26; i++) R(c, 56 - i * 1.2, 110 + i, 52 + i * 2.4, 1, i % 5 === 0 ? '#5d7a3a' : i % 2 ? '#8a9a48' : '#a5ad58'); // mái lá
+  R(c, 72, 148, 20, 26, '#4a2c1c'); R(c, 88, 161, 2, 2, '#ffd45a'); R(c, 44, 146, 18, 14, '#3d5f6e'); R(c, 52, 146, 2, 14, '#d8b36a'); R(c, 102, 146, 18, 14, '#3d5f6e'); R(c, 110, 146, 2, 14, '#d8b36a');
+  R(c, 70, 143, 24, 4, '#c0392b'); R(c, 66, 174, 32, 5, '#8f5f34'); R(c, 68, 179, 28, 4, '#7a4f2a');
+  for (const x of [30, 132]) { oval(c, x, 180, 7, 5, '#8c5a3a'); oval(c, x, 177, 6, 3, '#4a6f8a'); }
+}
+// the still ground, painted once
+const ground = document.createElement('canvas'); ground.width = WW; ground.height = WH;
+(function paintGround() {
+  const c = ground.getContext('2d');
+  R(c, 0, 0, WW, WH, '#6fae4c');
+  for (let y = 0; y < WH; y += 4) for (let x = 0; x < WW; x += 4) {
+    const h = hash(x, y);
+    if (h > 0.82) R(c, x, y, 4, 2, '#7cbc55'); else if (h < 0.1) R(c, x, y, 3, 3, '#5e9a42');
+    if (h > 0.992) { R(c, x, y, 2, 2, '#ffe27a'); }
+  }
+  for (let x = 0; x < WW; x++) {
+    const cy = riverY(x), hw = riverH(x), top = Math.round(cy - hw), bot = Math.round(cy + hw);
+    R(c, x, top - 6, 1, 6, '#a98a54'); R(c, x, top - 2, 1, 2, '#7a5c38'); R(c, x, bot, 1, 7, '#a98a54');
+    R(c, x, top, 1, bot - top, '#9a7b55'); R(c, x, top + 5, 1, bot - top - 10, '#8e7656'); R(c, x, top + 16, 1, bot - top - 32, '#836f57');
+    R(c, x, top, 1, 3, '#b89a6e');
+  }
+  R(c, 36, 190, 100, 8, '#c2a06a'); R(c, 82, 194, 250, 10, '#c2a06a'); R(c, 314, 196, 12, 86, '#c2a06a'); R(c, 324, 206, 50, 8, '#c2a06a');
+  for (let x = 140; x < WW; x += 23) { // bụi dừa nước dọc bờ
+    if (Math.abs(x - DOCK.x) < 50) continue;
+    for (const side of [-1, 1]) {
+      if (hash(x, side) < 0.35) continue;
+      const y = riverY(x) + side * (riverH(x) + (side < 0 ? 4 : 12));
+      for (let k = -3; k <= 3; k++) for (let i = 0; i < 12; i++) R(c, x + k * i * 0.5, y - i + Math.abs(k) * i * i / 24, 2, 2, i % 3 ? '#3f8a3e' : '#5cab49');
+    }
+  }
+  R(c, DOCK.x - 11, 278, 22, 24, '#8f5f34'); for (let y = 280; y < 302; y += 5) R(c, DOCK.x - 11, y, 22, 1, '#6b4426');
+  R(c, DOCK.x - 11, 298, 3, 10, '#4a2c1c'); R(c, DOCK.x + 8, 298, 3, 10, '#4a2c1c');
+  house(c);
+  for (let i = 0; i < 70; i++) {
+    const x = 20 + hash(i, 3) * (WW - 40), up = hash(i, 7) > 0.4;
+    const y = up ? Math.min(riverY(x) - riverH(x) - 18, 40 + hash(i, 9) * 200) : riverY(x) + riverH(x) + 36 + hash(i, 11) * 50;
+    if (x < 440 && y > 80 && y < 300) continue;
+    palm(c, x, y, 24 + Math.floor(hash(i, 5) * 20));
+  }
+  palm(c, 20, 140, 40); palm(c, 138, 132, 34); palm(c, 420, 170, 38);
+})();
+
+// ---- State ---------------------------------------------------------------------------
+let scene, state, dayBase = 1;
+function freshState() {
+  return {
+    t: 0, day: 1, hour: 6, money: 20, seeds: 4, rice: 0, cargo: 0, friend: 0, gaveDay: 0, giftedDay: 0, total: 0,
+    earned: 0, spent: 0, soldN: 0, score: 0, gained: '', sel: 0, cool: 0, bump: 0, lost: 0,
+    tet: {}, p: { x: 100, y: 210, walk: 0 }, b: { x: MOOR.x, y: MOOR.y, vx: 0, vy: 0, dir: 1 }, inBoat: false,
+    plots: PLOTS.map((_, i) => ({ open: i < 4, g: i === 0 ? tune.grow_days : i < 3 ? 1 : -1, wet: i === 1 })),
+    floats: [], toasts: [], weeds: [], prices: [], want: [], talk: '', shop: null,
+  };
+}
+function newDayMarket() {
+  const spread = tune.price_spread + tune.spread_grow * Math.min(state.day - 1, 4);
+  state.prices = SELLERS.map(s => s.kind === 'buy' ? Math.max(4, Math.round(tune.price_base + s.bias + (rng() * 2 - 1) * spread)) : 0);
+  state.want = SELLERS.map(s => s.want);
+  const n = state.day === 1 ? tune.weeds_day1 : tune.weeds_day2 + tune.weeds_more * (state.day - 2);
+  state.weeds = [];
+  for (let i = 0; i < n; i++) {
+    const x = 420 + (i + rng()) * (700 / Math.max(1, n));
+    state.weeds.push({ x, off: (rng() * 2 - 1) * 0.75 });
+  }
+}
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = freshState(); newDayMarket();
+  toast('Ruộng đầu tiên đã chín. Đi lại gần và bấm Space để gặt!', 7);
+}
+function saveGame() {
+  try { localStorage.setItem(SAVE, JSON.stringify({ state: Object.assign({}, state, { floats: [], toasts: [] }), seed })); } catch (e) { /* storage blocked: play without saving */ }
+}
+function loadGame() {
+  try { const d = JSON.parse(localStorage.getItem(SAVE)); if (!d) return false; reset(); state = d.state; seed = d.seed; state.toasts = []; state.floats = []; return true; } catch (e) { return false; }
+}
+const hasSave = () => { try { return !!localStorage.getItem(SAVE); } catch (e) { return false; } };
+function toast(s, sec = 3.2) { state.toasts.push({ s, t: sec }); if (state.toasts.length > 3) state.toasts.shift(); }
+function float(x, y, s, col, icon) { state.floats.push({ x, y, s, col, icon, t: 0 }); }
+const sfx = {
+  plant() { tone(220, 0.1, 'triangle'); },
+  water() { tone(520, 0.08, 'sine'); setTimeout(() => tone(380, 0.12, 'sine'), 60); },
+  pop() { tone(660, 0.07, 'square', 0.18); setTimeout(() => tone(990, 0.12, 'square', 0.18), 70); },
+  coin() { tone(988, 0.08, 'square', 0.2); setTimeout(() => tone(1319, 0.2, 'square', 0.2), 80); },
+  bump() { tone(90, 0.25, 'sawtooth', 0.3); },
+  no() { tone(150, 0.15, 'square', 0.2); },
+  splash() { tone(180 + Math.random() * 60, 0.09, 'sine', 0.1); },
+  day() { [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.25, 'triangle'), i * 130)); },
+};
+
+// ---- Rules ----------------------------------------------------------------------------
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const actKey = () => pressed('Space') || pressed('KeyE') || pressed('Enter');
+const NEIGH = { x: 374, y: 212 };
+function target() { // what Space would do now
+  const s = state;
+  if (s.inBoat) {
+    for (let i = 0; i < SELLERS.length; i++) if (dist(s.b, SELLERS[i]) < 52) return { type: 'seller', i, label: s.hour >= tune.market_close ? 'Chợ đã tan, mai quay lại' : (SELLERS[i].kind === 'buy' ? 'Bán lúa cho ' : 'Mua ở ') + SELLERS[i].name };
+    if (dist(s.b, MOOR) < 46) return { type: 'leave', label: 'Lên bờ' };
+    return null;
+  }
+  let best = null, bd = 27;
+  PLOTS.forEach((p, i) => { const d = dist(s.p, { x: p.x, y: p.y + 4 }); if (d < bd) { bd = d; best = i; } });
+  if (best !== null) {
+    const pl = s.plots[best];
+    if (!pl.open) return { type: 'open', i: best, label: `Mở thêm ô ruộng (${tune.plot_cost}k)` };
+    if (pl.g >= tune.grow_days) return { type: 'harvest', i: best, label: 'Gặt lúa' };
+    if (pl.g < 0) return { type: 'sow', i: best, label: s.seeds ? 'Gieo giống' : 'Hết lúa giống' };
+    if (!pl.wet) return { type: 'water', i: best, label: 'Tát nước vào ruộng' };
+  }
+  if (dist(s.p, NEIGH) < 30) return { type: 'talk', label: 'Trò chuyện với Cô Bảy' };
+  if (dist(s.p, DOOR) < 24) return { type: 'sleep', label: 'Đi ngủ (kết thúc ngày)' };
+  if (dist(s.p, DOCK) < 26) return { type: 'board', label: 'Xuống ghe' };
+  return null;
+}
+function act(tg) {
+  const s = state;
+  if (tg.type === 'harvest') { const p = PLOTS[tg.i]; s.plots[tg.i] = { open: true, g: -1, wet: s.plots[tg.i].wet }; s.rice += tune.yield_rice; float(p.x, p.y - 10, `+${tune.yield_rice} giạ`, '#ffe27a', 'rice'); sfx.pop(); }
+  else if (tg.type === 'sow') { if (!s.seeds) { toast('Hết giống. Mua ở Ghe Tạp Hóa Tết, hoặc hỏi Cô Bảy.'); sfx.no(); return; } s.seeds--; s.plots[tg.i].g = 0; sfx.plant(); }
+  else if (tg.type === 'water') { s.plots[tg.i].wet = true; float(PLOTS[tg.i].x, PLOTS[tg.i].y - 8, 'đã có nước', '#a8e6ff'); sfx.water(); }
+  else if (tg.type === 'open') { if (s.money < tune.plot_cost) { toast('Chưa đủ tiền mở ruộng.'); sfx.no(); return; } s.money -= tune.plot_cost; s.spent += tune.plot_cost; s.plots[tg.i].open = true; sfx.coin(); toast('Có thêm một ô ruộng!'); }
+  else if (tg.type === 'board') {
+    s.inBoat = true; s.b.x = MOOR.x; s.b.y = MOOR.y; s.b.vx = s.b.vy = 0;
+    const n = Math.min(s.rice, tune.boat_cap - s.cargo); s.rice -= n; s.cargo += n; sfx.splash();
+    toast(s.cargo ? `Ghe chở ${s.cargo} giạ. Chèo sang phải để tới chợ nổi.` : 'Ghe trống. Chèo sang phải để tới chợ nổi.');
+    if (s.day > 1) toast('Nước ròng đang đẩy ghe ngược lại, né lục bình nghe!', 4);
+  } else if (tg.type === 'leave') { s.inBoat = false; s.p.x = DOCK.x; s.p.y = DOCK.y - 2; s.b.x = MOOR.x; s.b.y = MOOR.y; s.b.vx = s.b.vy = 0; }
+  else if (tg.type === 'sleep') endDay(false);
+  else if (tg.type === 'talk') openTalk();
+  else if (tg.type === 'seller') { if (s.hour >= tune.market_close) { sfx.no(); return; } s.shop = tg.i; s.sel = 0; s.b.vx = s.b.vy = 0; scene = 'shop'; }
+}
+function openTalk() {
+  const s = state; s.sel = 0; scene = 'talk';
+  if (!s.seeds && !s.plots.some(p => p.g >= 0) && s.giftedDay !== s.day) { s.seeds += 3; s.giftedDay = s.day; s.talk = 'Hết giống rồi hả con? Cô cho ba bụm nè, gieo đi.'; return; }
+  const lines = s.friend >= 2 ? ['Sáng nào cô cũng để dành giống cho con đó.', 'Ghe Bác Sáu trả giá cao, mà mua ít hà.', 'Tết này ghé nhà cô ăn bánh nghe.']
+    : ['Coi cây bẹo nghe con: ghe treo gì là mua bán thứ đó.', 'Qua ngày mai nước ròng, chèo ra chợ nặng tay lắm.', 'Ruộng thiếu nước thì lúa đứng đó chờ, không chết đâu.'];
+  s.talk = lines[(s.day - 1) % 3] + (s.gaveDay ? ` (Giạ lúa bữa ngày ${s.gaveDay} thơm lắm!)` : '');
+}
+function talkRows() {
+  const s = state, rows = [];
+  if (s.rice > 0 && s.gaveDay !== s.day) rows.push({ label: 'Biếu cô 1 giạ lúa', run() { s.rice--; s.gaveDay = s.day; s.friend++; sfx.pop(); s.talk = s.friend >= 2 ? 'Con dễ thương quá! Từ mai cô cho giống mỗi sáng.' : 'Cô cảm ơn nghe. Tình làng nghĩa xóm mà.'; } });
+  rows.push({ label: 'Chào cô', run() { scene = 'play'; } });
+  return rows;
+}
+function shopRows() {
+  const s = state, i = s.shop, seller = SELLERS[i], rows = [];
+  if (seller.kind === 'buy') {
+    const n = Math.min(s.cargo, s.want[i]), price = s.prices[i];
+    const sell = k => { if (k < 1) { sfx.no(); return; } const got = k * price; s.cargo -= k; s.want[i] -= k; s.money += got; s.earned += got; s.total += got; s.score = s.total; s.soldN += k; float(seller.x, seller.y - 30, `+${got}k`, '#ffe27a'); sfx.coin(); };
+    rows.push({ label: n ? `Bán hết ${n} giạ  (+${n * price}k)` : s.cargo ? 'Ghe này mua đủ rồi' : 'Trên ghe không có lúa', off: !n, run: () => sell(n) });
+    if (n > 1) rows.push({ label: `Bán 1 giạ  (+${price}k)`, run: () => sell(1) });
+  } else {
+    const c = tune.seed_cost;
+    rows.push({ label: `Lúa giống x1  (${c}k)`, off: s.money < c, run() { if (s.money < c) return sfx.no(); s.money -= c; s.spent += c; s.seeds++; sfx.coin(); } });
+    rows.push({ label: `Lúa giống x4  (${c * 4}k)`, off: s.money < c * 4, run() { if (s.money < c * 4) return sfx.no(); s.money -= c * 4; s.spent += c * 4; s.seeds += 4; sfx.coin(); } });
+    for (const t of TET) rows.push({
+      label: s.tet[t.id] ? `${t.name}: đã sắm` : `${t.name}  (${t.cost}k)`, icon: t.id, off: s.tet[t.id] || s.money < t.cost,
+      run() {
+        if (s.tet[t.id] || s.money < t.cost) return sfx.no();
+        s.money -= t.cost; s.spent += t.cost; s.tet[t.id] = true; sfx.coin(); float(seller.x, seller.y - 30, t.name, '#ffb3b3', t.id);
+        if (TET.every(x => s.tet[x.id])) { s.gained = s.day <= tune.goal_days ? `Tết tươm tất sau ${s.day} ngày!` : `Sắm đủ Tết, trễ ${s.day - tune.goal_days} ngày mà vẫn vui!`; sfx.day(); scene = 'results'; }
+      },
+    });
+  }
+  rows.push({ label: 'Chèo đi', run() { scene = 'play'; } });
+  return rows;
+}
+function endDay(late) {
+  const s = state;
+  let ripe = 0, waited = 0;
+  for (const pl of s.plots) { if (pl.g >= 0 && pl.g < tune.grow_days) { if (pl.wet) pl.g++; else waited++; } pl.wet = false; if (pl.g >= tune.grow_days) ripe++; }
+  const fee = late ? Math.min(5, s.money) : 0; s.money -= fee; s.spent += fee;
+  s.summary = { day: s.day, earned: s.earned, spent: s.spent, sold: s.soldN, ripe, waited, late, fee };
+  s.day++; s.hour = 6; s.earned = s.spent = s.soldN = 0;
+  s.inBoat = false; s.p.x = 100; s.p.y = 206; s.b.x = MOOR.x; s.b.y = MOOR.y; s.b.vx = s.b.vy = 0;
+  if (s.friend >= 2) { s.seeds += 2; s.summary.gift = true; }
+  newDayMarket(); s.toasts = []; s.floats = []; saveGame(); sfx.day(); scene = 'night';
+}
+const ebb = () => state.day > 1 ? tune.ebb_current : 0;
+const weedPos = w => ({ x: w.x, y: riverY(w.x) + w.off * riverH(w.x) });
+function playUpdate(dt) {
+  const s = state;
+  s.t += dt; s.hour += dt * 12 / tune.day_seconds; s.bump = Math.max(0, s.bump - dt); s.cool = Math.max(0, s.cool - dt);
+  const ax = (down.has('ArrowRight') || down.has('KeyD') ? 1 : 0) - (down.has('ArrowLeft') || down.has('KeyA') ? 1 : 0);
+  const ay = (down.has('ArrowDown') || down.has('KeyS') ? 1 : 0) - (down.has('ArrowUp') || down.has('KeyW') ? 1 : 0);
+  const len = Math.hypot(ax, ay) || 1;
+  if (!s.inBoat) {
+    const v = tune.walk_speed;
+    let nx = s.p.x + ax / len * v * dt, ny = s.p.y + ay / len * v * dt;
+    nx = Math.max(16, Math.min(440, nx)); ny = Math.max(150, Math.min(286, ny));
+    if (nx > 34 && nx < 130 && ny < 184) ny = 184; // the house
+    s.p.x = nx; s.p.y = ny; s.p.walk = ax || ay ? s.p.walk + dt : 0;
+  } else {
+    const b = s.b, acc = tune.boat_accel * (1 - tune.load_slow * s.cargo / tune.boat_cap);
+    b.vx += ax / len * acc * dt; b.vy += ay / len * acc * dt;
+    const drag = Math.exp(-tune.boat_drag * dt); b.vx *= drag; b.vy *= drag;
+    if (ax) b.dir = ax;
+    const cur = b.x > 420 && b.x < 1130 ? ebb() : 0;
+    b.x += (b.vx - cur) * dt; b.y += b.vy * dt;
+    b.x = Math.max(150, Math.min(WW - 34, b.x));
+    const top = riverY(b.x) - riverH(b.x) + 9, bot = riverY(b.x) + riverH(b.x) - 8;
+    if (b.y < top) { b.y = top; b.vy = Math.abs(b.vy) * 0.25; } if (b.y > bot) { b.y = bot; b.vy = -Math.abs(b.vy) * 0.25; }
+    for (const q of SELLERS) { const dx = b.x - q.x, dy = (b.y - q.y) * 2, d = Math.hypot(dx, dy); if (d < 40 && d > 0) { b.x = q.x + dx / d * 40; b.y = q.y + dy / d * 20; b.vx *= 0.5; b.vy *= 0.5; } }
+    for (const w of s.weeds) {
+      const p = weedPos(w), dx = b.x - p.x, dy = b.y - p.y;
+      if (Math.abs(dx) < 27 && Math.abs(dy) < 13) {
+        const sp = Math.hypot(b.vx, b.vy);
+        if (sp > tune.bump_speed && s.bump <= 0) {
+          s.bump = 1.2; sfx.bump(); b.vx *= -0.3; b.vy *= -0.3;
+          if (s.cargo > 0) { s.cargo--; s.lost++; float(b.x, b.y - 16, '-1 giạ', '#ffb3a0', 'rice'); } else float(b.x, b.y - 16, 'Cụp!', '#fff');
+        } else { const k = Math.exp(-3 * dt); b.vx *= k; b.vy *= k; }
+      }
+    }
+    if ((ax || ay) && s.cool <= 0) { sfx.splash(); s.cool = 0.5; }
+  }
+  for (const w of s.weeds) { w.x -= ebb() * 0.25 * dt; if (w.x < 430) w.x += 690; }
+  for (const f of s.floats) f.t += dt; s.floats = s.floats.filter(f => f.t < 1.6);
+  for (const t of s.toasts) t.t -= dt; s.toasts = s.toasts.filter(t => t.t > 0);
+  const tg = target();
+  if (tg) {
+    const chore = ['harvest', 'sow', 'water'].includes(tg.type);
+    if (actKey()) { s.chain = tg.type; act(tg); s.hold = 0; }
+    else if (chore && tg.type === s.chain && (down.has('Space') || down.has('KeyE')) && (s.hold = (s.hold || 0) + dt) > 0.16 && !(tg.type === 'sow' && !s.seeds)) { act(tg); s.hold = 0; } // hold to work along a row
+  }
+  if (s.hour >= 20 && scene === 'play') endDay(true);
+}
+
+// ---- Drawing ----------------------------------------------------------------------------
+function camera() {
+  const f = state.inBoat ? state.b : state.p;
+  return { x: Math.round(Math.max(0, Math.min(WW - VW, f.x - VW / 2 + (state.inBoat ? 40 * state.b.dir : 0)))), y: Math.round(Math.max(0, Math.min(WH - VH, f.y - VH / 2 - 8))) };
+}
+function drawWorld(cam, showTarget) {
+  const s = state, t = s.t;
+  g.save(); g.translate(-cam.x, -cam.y);
+  g.drawImage(ground, 0, 0);
+  for (let i = 0; i < 160; i++) { // nước lấp lánh, chảy
+    const x = ((hash(i, 1) * WW - t * (6 + ebb() * 0.6)) % WW + WW) % WW;
+    if (x < cam.x - 20 || x > cam.x + VW) continue;
+    R(g, x, riverY(x) + (hash(i, 2) * 2 - 1) * (riverH(x) - 6), 4 + (i % 7), 1, Math.sin(t * 2 + i) > 0 ? '#b59d76' : '#a08a66');
+  }
+  s.plots.forEach((pl, i) => plotArt(g, PLOTS[i], pl, t));
+  const list = [];
+  for (const w of s.weeds) { const p = weedPos(w); list.push([p.y, () => weed(g, p.x, p.y, t)]); }
+  SELLERS.forEach((q, i) => list.push([q.y, () => sellerBoat(g, q, q.x, q.y, t)]));
+  list.push([s.b.y, () => {
+    const sp = Math.hypot(s.b.vx, s.b.vy);
+    if (s.inBoat && sp > 8) for (let i = 1; i < 6; i++) for (const side of [-1, 1]) R(g, s.b.x - s.b.dir * (20 + i * 7), s.b.y + side * (3 + i * 2) + Math.sin(t * 8 + i), 6, 1, `rgba(235,245,240,${0.6 - i * 0.1})`);
+    myBoat(g, s.b.x, s.b.y + Math.round(Math.sin(t * 2.4)), s.b.dir, s.cargo, s.inBoat, sp > 5 ? t : 0);
+  }]);
+  list.push([NEIGH.y, () => { person(g, NEIGH.x, NEIGH.y, '#8e5aa8', { scarf: true }); R(g, NEIGH.x + 9, NEIGH.y - 6, 9, 6, '#c9a46a'); R(g, NEIGH.x + 10, NEIGH.y - 9, 7, 3, '#f4cf4d'); }]);
+  if (!s.inBoat) list.push([s.p.y, () => person(g, s.p.x, s.p.y, '#2f4858', { walk: s.p.walk, scarf: true })]);
+  list.sort((a, b) => a[0] - b[0]).forEach(e => e[1]());
+  const tg = showTarget && target();
+  if (tg) { // viền sáng ô sắp làm
+    let box = null;
+    if (tg.i !== undefined && tg.type !== 'seller') box = [PLOTS[tg.i].x - 16, PLOTS[tg.i].y - 17, 32, 34];
+    else if (tg.type === 'seller') box = [SELLERS[tg.i].x - 32, SELLERS[tg.i].y - 14, 66, 28];
+    else if (tg.type === 'board') box = [DOCK.x - 13, 276, 26, 30];
+    else if (tg.type === 'leave') box = [DOCK.x - 13, 276, 26, 30];
+    else if (tg.type === 'sleep') box = [70, 146, 24, 30];
+    else box = [NEIGH.x - 12, NEIGH.y - 28, 24, 32];
+    const col = Math.sin(t * 7) > 0 ? '#fff7c0' : '#ffd45a', [x, y, w, h] = box, L = 7;
+    for (const [px, py, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) { R(g, sx > 0 ? px : px - L, sy > 0 ? py : py - 2, L, 2, col); R(g, sx > 0 ? px : px - 2, sy > 0 ? py : py - L, 2, L, col); }
+  }
+  for (const f of s.floats) if (f.icon) item(g, f.icon, f.x, f.y - f.t * 22);
+  g.restore();
+  const h = s.hour; // ánh sáng trong ngày
+  const tint = h < 8 ? `rgba(255,170,110,${(8 - h) * 0.09})` : h > 18 ? `rgba(30,40,110,${Math.min(0.5, 0.2 + (h - 18) * 0.15)})` : h > 15 ? `rgba(255,130,50,${(h - 15) * 0.07})` : null;
+  if (tint) R(g, 0, 0, VW, VH, tint);
+  ctx.imageSmoothingEnabled = false; ctx.drawImage(buf, 0, 0, W, H);
+}
+function panel(x, y, w, h, a = 0.9) {
+  ctx.fillStyle = `rgba(46,28,18,${a})`; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#d8b36a'; ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+}
+function icon(id, x, y, k = 3) { // a pixel item drawn on the HUD
+  g.clearRect(0, 0, 32, 32); item(g, id, 16, 18);
+  ctx.imageSmoothingEnabled = false; ctx.drawImage(buf, 4, 6, 24, 24, x - 12 * k, y - 12 * k, 24 * k, 24 * k);
+}
+function goalLine() {
+  const s = state;
+  if (s.inBoat) return s.cargo ? 'Ra chợ nổi, coi giá từng ghe rồi bán lúa' : s.money >= tune.seed_cost ? 'Sắm đồ ở Ghe Tạp Hóa, rồi chèo về' : 'Chèo về bến nhà';
+  if (s.plots.some(p => p.open && p.g >= tune.grow_days)) return 'Gặt lúa chín';
+  if (s.plots.some(p => p.open && p.g < 0) && s.seeds) return 'Gieo giống vào ô trống';
+  if (s.plots.some(p => p.g >= 0 && p.g < tune.grow_days && !p.wet)) return 'Tát nước cho lúa';
+  if (s.rice && s.hour < tune.market_close - 2) return 'Xuống ghe đi chợ nổi';
+  return 'Vào cửa nhà đi ngủ để lúa lớn';
+}
+function hud(icons) {
+  const s = state;
+  const hh = Math.floor(s.hour), mm = Math.floor((s.hour % 1) * 6) * 10;
+  panel(12, 12, 360, 118);
+  text(`Ngày ${s.day}  ·  ${hh}:${String(mm).padStart(2, '0')}`, 28, 36, 24, '#fff6dc', 'left');
+  text(`${s.money}k`, 354, 36, 28, '#ffe27a', 'right');
+  text(`Lúa ở nhà ${s.rice}  ·  Trên ghe ${s.cargo}/${tune.boat_cap}  ·  Giống ${s.seeds}`, 28, 72, 18, '#fff6dc', 'left');
+  text(s.hour < tune.market_close ? `Chợ tan lúc ${tune.market_close}:00` : 'Chợ đã tan', 28, 104, 18, s.hour < tune.market_close ? '#bfe3ff' : '#ffb3a0', 'left');
+  text(`Hôm nay: +${s.earned}k  -${s.spent}k`, 354, 104, 18, '#cfe8b0', 'right');
+  panel(W - 292, 12, 280, 178);
+  const left = tune.goal_days - s.day + 1;
+  text(left > 0 ? `Sắm Tết: còn ${left} ngày` : 'Sắm Tết: trễ hẹn, cứ làm tiếp', W - 152, 36, 20, '#ffcf8a');
+  TET.forEach((t, i) => {
+    const y = 72 + i * 30, got = s.tet[t.id];
+    ctx.strokeStyle = '#d8b36a'; ctx.lineWidth = 2; ctx.strokeRect(W - 276, y - 8, 16, 16);
+    if (got) { ctx.strokeStyle = '#9be36a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(W - 274, y); ctx.lineTo(W - 269, y + 5); ctx.lineTo(W - 259, y - 7); ctx.stroke(); }
+    text(t.name, W - 248, y, 18, got ? '#9be36a' : '#fff6dc', 'left'); text(got ? 'xong' : `${t.cost}k`, W - 28, y, 18, got ? '#9be36a' : '#ffe27a', 'right');
+  });
+  panel(W / 2 - 250, 12, 500, 40, 0.82); text(`Việc kế: ${goalLine()}`, W / 2, 33, 19, '#fff6dc');
+}
+function overlay(cam) {
+  const s = state;
+  for (const f of s.floats) { const x = (f.x - cam.x) * K, y = (f.y - cam.y - 10 - f.t * 22) * K; shadowText(f.s, x, y, 24, f.col); }
+  if (s.inBoat) SELLERS.forEach((q, i) => {
+    const x = (q.x - cam.x) * K, y = (q.y - cam.y + 22) * K;
+    if (x < -100 || x > W + 100 || y > H - 60) return;
+    const label = q.kind === 'shop' ? 'Tạp hóa Tết' : s.want[i] ? `${s.prices[i]}k/giạ · mua ${s.want[i]}` : 'Đã mua đủ';
+    panel(x - 90, y - 4, 180, 30, 0.85); text(label, x, y + 12, 18, '#ffe27a');
+  });
+  else if (dist(s.p, NEIGH) < 80) shadowText('Cô Bảy', (NEIGH.x - cam.x) * K, (NEIGH.y - cam.y - 32) * K, 18, '#fff');
+}
+function shadowText(str, x, y, size, col) { text(str, x + 2, y + 2, size, '#2a1a10'); text(str, x, y, size, col); }
+function bottom() {
+  const s = state, tg = target();
+  if (tg) { panel(W / 2 - 230, H - 62, 460, 46); text(`Space: ${tg.label}`, W / 2, H - 38, 22, '#ffe27a'); }
+  s.toasts.forEach((t, i) => { const y = 152 + i * 40; panel(W / 2 - 350, y - 17, 700, 34, 0.8); text(t.s, W / 2, y, 19, '#fff6dc'); });
+}
+function playDraw(prompt = true) {
+  const cam = camera();
+  drawWorld(cam, prompt); hud(); if (prompt) { overlay(cam); bottom(); }
+}
+
+// ---- Menus: keyboard and mouse -----------------------------------------------------------
+let clickAt = null, hits = [];
+canvas.addEventListener('pointerdown', e => { const r = canvas.getBoundingClientRect(); clickAt = { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; });
+function menuUpdate(rows) {
+  const n = rows.length;
+  if (pressed('ArrowDown') || pressed('KeyS')) state.sel = (state.sel + 1) % n;
+  if (pressed('ArrowUp') || pressed('KeyW')) state.sel = (state.sel + n - 1) % n;
+  state.sel = Math.min(state.sel, n - 1);
+  if (clickAt) { const h = hits.find(h => clickAt.x > h.x && clickAt.x < h.x + h.w && clickAt.y > h.y && clickAt.y < h.y + h.h); clickAt = null; if (h && rows[h.i]) { state.sel = h.i; rows[h.i].run(); return; } }
+  if (pressed('Escape')) { scene = 'play'; return; }
+  if (actKey()) rows[state.sel].run();
+}
+function menuDraw(title, sub, rows) {
+  const h = 150 + rows.length * 42, x = W / 2 - 280, y = Math.max(8, H / 2 - h / 2 + 20);
+  panel(x, y, 560, h, 0.96);
+  text(title, W / 2, y + 34, 28, '#ffcf8a'); text(sub, W / 2, y + 72, 18, '#fff6dc');
+  hits = rows.map((r, i) => {
+    const ry = y + 96 + i * 42, on = i === state.sel;
+    if (on) { ctx.fillStyle = '#8a5a30'; ctx.fillRect(x + 24, ry, 512, 38); }
+    text(r.label, W / 2, ry + 20, 21, r.off ? '#b9a58e' : on ? '#fff' : '#f3e4c4');
+    if (r.icon) icon(r.icon, x + 60, ry + 20, 1.6);
+    return { x: x + 24, y: ry, w: 512, h: 38, i };
+  });
+  text('Mũi tên chọn · Space đồng ý · Esc đóng', W / 2, y + h - 22, 18, '#cdb892');
+}
+
+// ---- Scenes ------------------------------------------------------------------------------
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      R(g, 0, 0, VW, VH, '#8e7656');
+      person(g, 40, 60, '#2f4858', { scarf: true }); person(g, 100, 60, '#8e5aa8', { scarf: true }); myBoat(g, 180, 50, 1, 8, true, 0); weed(g, 260, 50, 0);
+      sellerBoat(g, SELLERS[0], 55, 125, 0); sellerBoat(g, SELLERS[1], 160, 125, 0); sellerBoat(g, SELLERS[2], 265, 125, 0); sellerBoat(g, SELLERS[3], 370, 125, 0);
+      ['rice', 'seed', 'mut', 'banh', 'mai', 'ao'].forEach((id, i) => item(g, id, 40 + i * 50, 175));
+      [0, 1, 2].forEach((k, i) => plotArt(g, { x: 340 + i * 34, y: 45 }, { open: true, g: [0, 1, 9][i], wet: i === 0 }, 0));
+      plotArt(g, { x: 340, y: 176 }, { open: false, g: -1 }, 0);
+      ctx.imageSmoothingEnabled = false; ctx.drawImage(buf, 0, 0, W, H);
+      const n = (s, x, y) => shadowText(s, x * K, y * K, 18, '#fff');
+      n('Bạn', 40, 70); n('Cô Bảy', 100, 70); n('Ghe của bạn', 180, 70); n('Lục bình', 260, 70); n('Gieo · lớn · chín', 374, 70);
+      SELLERS.forEach((q, i) => n(q.name, 55 + i * 105, 145));
+      ['Lúa', 'Giống', 'Mứt dừa', 'Bánh tét', 'Mai vàng', 'Áo mới'].forEach((s, i) => n(s, 40 + i * 50, 196)); n('Đất trống', 340, 200);
+    },
+  },
+  title: {
+    update(dt) {
+      state.t += dt;
+      if (pressed('KeyC') && hasSave() && loadGame()) { scene = 'play'; return; }
+      if (actKey() || clickAt) { clickAt = null; reset(); scene = 'play'; }
+    },
+    draw() {
+      drawWorld({ x: Math.round(130 + Math.sin(state.t * 0.06) * 120), y: 140 }, false);
+      panel(W / 2 - 340, 70, 680, 440, 0.93);
+      text(TITLE, W / 2, 140, 60, '#ffd45a');
+      text('Trồng lúa · chèo ghe · đi chợ nổi · sắm Tết', W / 2, 200, 24, '#ffcf8a');
+      CONTROLS.forEach((c, i) => text(c, W / 2, 265 + i * 38, 22, '#fff6dc'));
+      text(`Sắm đủ 4 món Tết trong ${tune.goal_days} ngày`, W / 2, 400, 22, '#cfe8b0');
+      text(hasSave() ? 'Enter: chơi mới     C: chơi tiếp' : 'Bấm Enter để bắt đầu', W / 2, 460, 28, '#fff');
+    },
+  },
+  play: {
+    update(dt) {
+      clickAt = null;
+      if (pressed('KeyP') || pressed('Escape')) { scene = 'pause'; return; }
+      playUpdate(dt);
+    },
+    draw() { playDraw(); },
+  },
+  shop: {
+    update() { menuUpdate(shopRows()); },
+    draw() {
+      if (state.shop === null) return playDraw();
+      playDraw(false); const q = SELLERS[state.shop];
+      menuDraw(q.name, q.kind === 'buy' ? `Hôm nay ${state.prices[state.shop]}k một giạ · còn mua ${state.want[state.shop]} · trên ghe ${state.cargo}` : `Bạn có ${state.money}k`, shopRows());
+    },
+  },
+  talk: {
+    update() { menuUpdate(talkRows()); },
+    draw() { playDraw(false); menuDraw('Cô Bảy', state.talk, talkRows()); },
+  },
+  night: {
+    update() { if (actKey() || clickAt) { clickAt = null; scene = 'play'; if (state.day === 2) toast('Từ hôm nay có nước ròng và lục bình nhiều hơn.', 5); } },
+    draw() {
+      const m = state.summary || { day: 1, earned: 0, spent: 0, sold: 0, ripe: 0, waited: 0 };
+      playDraw(false); ctx.fillStyle = 'rgba(12,18,48,.82)'; ctx.fillRect(0, 0, W, H);
+      panel(W / 2 - 300, 110, 600, 500, 0.97);
+      text(`Hết ngày ${m.day}`, W / 2, 160, 36, '#ffd45a');
+      const lines = [`Bán được ${m.sold} giạ lúa`, `Thu vào: ${m.earned}k`, `Chi ra: ${m.spent}k`, `Còn trong túi: ${state.money}k`, `Sáng mai có ${m.ripe} ô lúa chín`];
+      if (m.waited) lines.push(`${m.waited} ô thiếu nước, lúa đứng chờ`);
+      if (m.late) lines.push(`Thức khuya, mệt: tốn ${m.fee}k thuốc dầu`);
+      if (m.gift) lines.push('Cô Bảy để trước cửa 2 bụm giống');
+      lines.push(`Đồ Tết: ${TET.filter(t => state.tet[t.id]).length}/4`);
+      lines.forEach((l, i) => text(l, W / 2, 218 + i * 36, 22, '#fff6dc'));
+      text('Đã lưu · Space: sang ngày mới', W / 2, 578, 22, '#cfe8b0');
+    },
+  },
+  pause: {
+    update() { clickAt = null; if (pressed('KeyP') || pressed('Escape')) scene = 'play'; if (pressed('KeyR')) { reset(); scene = 'title'; } },
+    draw() {
+      playDraw(false); panel(W / 2 - 300, 230, 600, 270, 0.96); text('Tạm dừng', W / 2, 275, 40, '#ffd45a');
+      CONTROLS.forEach((c, i) => text(c, W / 2, 335 + i * 34, 20, '#fff6dc'));
+      text('P: chơi tiếp     R: về màn hình đầu', W / 2, 465, 22, '#cfe8b0');
+    },
+  },
+  results: {
+    update() { if (pressed('Enter')) { reset(); scene = 'play'; } clickAt = null; },
+    draw() {
+      drawWorld(camera(), false); panel(W / 2 - 340, 150, 680, 400, 0.95);
+      text('Chúc mừng năm mới!', W / 2, 215, 48, '#ffd45a'); text(state.gained, W / 2, 280, 28, '#fff6dc');
+      TET.forEach((t, i) => { icon(t.id, W / 2 - 210 + i * 140, 355, 3); text(t.name, W / 2 - 210 + i * 140, 410, 18, '#ffcf8a'); });
+      text(`Tổng tiền bán lúa: ${state.total}k · Rớt sông: ${state.lost} giạ`, W / 2, 462, 22, '#cfe8b0');
+      text('Enter: chơi lại từ đầu', W / 2, 515, 26, '#fff');
+    },
+  },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP; // draw between steps, so the view never judders
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+reset();
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>

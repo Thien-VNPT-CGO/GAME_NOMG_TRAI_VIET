@@ -1,0 +1,23 @@
+L1	pass	evidence/play.png	pixel 2D, màu phù sa, xanh, vàng, gỗ; cây bẹo ở figures.png
+L2	pass	evidence/figures.png	ghe, cây bẹo, ruộng theo nhịp ngày
+L3	pass	evidence/play.png	nhìn từ trên, camera bám người chơi
+F1	pass	index.html:328	gieo, tát nước, lớn khi ngủ, gặt; thiếu nước chỉ chờ (endDay)
+F2	pass	index.html:411	dòng nước, lục bình, vệt sóng
+F3	pass	index.html:268	3 ghe mua, giá ngẫu nhiên mỗi ngày, cây bẹo
+F4	pass	index.html:380	đồng hồ, tổng kết, lưu localStorage
+F5	pass	evidence/play.png	tiền, đồ Tết, việc kế
+F6	pass	index.html:351	Cô Bảy trò chuyện, nhận lúa biếu
+F7	pass	index.html:467	viền ô, đất ướt, chữ nổi và biểu tượng bay lên
+F8	pass	evidence/play.png	chữ tiếng Việt
+S1	pass	index.html:328	trồng lúa đủ vòng
+S2	pass	index.html:411	chèo ghe
+S3	pass	index.html:357	chợ nổi
+M1	pass	evidence/play.png	nhà sàn, ô lúa chín
+M2	pass	index.html:467	viền sáng, +giạ bay lên
+M3	pass	index.html:411	chất lúa khi xuống ghe, lục bình, bán có tiếng tiền
+M4	not_assessed	-	chỉ là dấu (guessed), không phải một yêu cầu để kiểm tra
+C1	pass	index.html:268	ngày 1 không có nước ròng, ít lục bình
+C2	pass	index.html:411	từ ngày 2 nước ròng, nhiều lục bình, chợ tan 16:00
+C3	pass	index.html:420	đụng mạnh rớt 1 giạ, không có thua
+C4	pass	index.html:268	giá chênh tăng theo ngày, ghe nặng tăng tốc chậm
+C5	not_assessed	-	chỉ là dấu (guessed), không phải một yêu cầu để kiểm tra

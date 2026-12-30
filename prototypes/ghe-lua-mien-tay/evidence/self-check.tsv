@@ -1,0 +1,55 @@
+time	2026-12-30 22:49:43
+keep	lines	0	pinned	0
+checklist	L1	unlisted	-	Look: pixel 2D miệt vườn, ấm và yên *(provisional)*. Phù sa nâu cho sông, xanh mạ và vàng lúa chín cho ruộng, gỗ nâu cho ghe và nhà sàn, đỏ cho điểm nhấn Tết; bóng ngả lạnh, sáng ngả ấm *(guessed)*. Chi tiết riêng: cây bẹo dựng trên mũi ghe, treo món hàng ghe đó mua bán *(guessed)*. Mọi nhân vật và đồ vật đều được vẽ, không dùng emoji hay hình tròn trơn.	
+checklist	L2	unlisted	-	References: Stardew Valley (nhịp ngày và việc đồng áng), chợ nổi Cái Răng (ghe và cây bẹo) *(guessed)*	
+checklist	L3	unlisted	-	View: 2D · Camera: nhìn từ trên xuống, bám theo người chơi *(provisional)*	
+checklist	F1	unlisted	-	Ruộng lúa: gieo, giữ nước, lớn qua từng ngày, gặt; quên nước chỉ chậm một ngày, không chết	
+checklist	F2	unlisted	-	Chèo ghe trên kênh: dòng nước, lục bình, vệt sóng sau ghe	
+checklist	F3	unlisted	-	Chợ nổi: nhiều ghe khách có cây bẹo, giá mỗi ngày một khác	
+checklist	F4	unlisted	-	Ngày có đồng hồ, về nhà ngủ thì tổng kết thu chi và lưu	
+checklist	F5	unlisted	-	Tiền, danh sách đồ Tết và mục tiêu gần luôn hiện trên màn hình	
+checklist	F6	unlisted	-	Một người hàng xóm để trò chuyện, tặng quà	
+checklist	F7	unlisted	-	Phản hồi rõ: đánh dấu ô sắp làm, đất ướt sậm màu, bó lúa bật vào giỏ, tiền nhảy khi bán	
+checklist	F8	unlisted	-	Toàn bộ chữ trong game bằng tiếng Việt *(inferred (strong))*	
+checklist	S1	unlisted	-	trồng lúa · in the slice *(guessed)*	
+checklist	S2	unlisted	-	chèo ghe · in the slice *(guessed)*	
+checklist	S3	unlisted	-	chợ nổi · in the slice *(guessed)*	
+checklist	M1	unlisted	-	Người chơi thức dậy ở nhà sàn bên kênh, ruộng có sẵn một ô lúa chín.	
+checklist	M2	unlisted	-	Ô sắp làm được viền sáng; gặt, bó lúa bật vào giỏ.	
+checklist	M3	unlisted	-	Gieo lại ô đó, chất lúa xuống ghe, chèo vài khúc kênh né lục bình, rồi cập vào ghe đầu tiên có cây bẹo treo bó lúa và nghe tiếng tiền đầu tiên.	
+checklist	M4	unlisted	-	*(guessed)*	
+checklist	C1	unlisted	-	Ngày 1 êm ả.	
+checklist	C2	unlisted	-	Từ ngày 2, lục bình dày hơn và nước ròng đẩy ghe, đồng hồ buộc người chơi chọn giữa làm thêm ruộng hay đi chợ sớm.	
+checklist	C3	unlisted	-	Đụng mạnh thì rơi một ít lúa; không bao giờ thua hẳn.	
+checklist	C4	unlisted	-	Càng về sau giá chênh nhiều hơn và ghe chở nặng thì chèo chậm hơn.	
+checklist	C5	unlisted	-	*(guessed)*	
+browser	HeadlessChrome/159.0.0.0
+scene	play	0	title
+scene	play	1	play
+digits	log	22px "Segoe UI", Tahoma, sans-serif	tabular	0
+digits	log	24px "Segoe UI", Tahoma, sans-serif	tabular	0
+digits	log	28px "Segoe UI", Tahoma, sans-serif	tabular	0
+digits	log	18px "Segoe UI", Tahoma, sans-serif	tabular	0
+digits	log	20px "Segoe UI", Tahoma, sans-serif	tabular	0
+measure	step-time	play	0.007	0.400	190
+lane	play	stop	3.2	160
+uncaught	play	0
+text	play	canvas	29,25,179,49	34.5	12.97	inside	Ngày 1  ·  6:10
+text	play	canvas	311,23,355,44	39.0	10.93	inside	20k
+text	play	canvas	29,63,341,81	25.5	12.97	inside	Lúa ở nhà 0  ·  Trên ghe 0/18  ·  Giống 4
+text	play	canvas	28,95,166,112	25.5	10.42	inside	Chợ tan lúc 16:00
+text	play	canvas	208,95,355,113	25.5	10.54	inside	Hôm nay: +0k  -0k
+text	play	canvas	1039,26,1217,47	28.5	9.69	inside	Sắm Tết: còn 7 ngày
+text	play	canvas	1033,63,1100,77	25.5	12.97	inside	Mứt dừa
+text	play	canvas	1224,63,1253,77	25.5	10.93	inside	60k
+text	play	canvas	1033,93,1098,107	25.5	12.97	inside	Bánh tét
+text	play	canvas	1224,93,1253,107	25.5	10.93	inside	80k
+text	play	canvas	1032,123,1150,141	25.5	12.97	inside	Chậu mai vàng
+text	play	canvas	1215,123,1253,137	25.5	10.93	inside	120k
+text	play	canvas	1031,150,1153,167	25.5	12.97	inside	Áo mới cho má
+text	play	canvas	1215,153,1253,167	25.5	10.93	inside	140k
+text	play	canvas	555,24,723,41	25.5	11.12	inside	Việc kế: Gặt lúa chín
+text	play	canvas	407,68,874,87	25.5	10.68	inside	Ruộng đầu tiên đã chín. Đi lại gần và bấm Space để gặt!
+screen	play	drawn
+shot	play	prototypes/ghe-lua-mien-tay/evidence/play.png
+responds	changed	4
